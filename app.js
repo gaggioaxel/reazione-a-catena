@@ -1,9 +1,9 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
 import { initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, inMemoryPersistence, signInAnonymously, connectAuthEmulator } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import { getDatabase, connectDatabaseEmulator, ref, get, set, update, remove, onValue, onDisconnect, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-database.js';
-import { firebaseConfig } from './config.js';
-import { TEAMS, STORY, WORDS } from './data.js';
-import { page, DIRS } from './page.js';
+import { firebaseConfig } from './config.js?v=5';
+import { TEAMS, STORY, WORDS } from './data.js?v=5';
+import { page, DIRS } from './page.js?v=5';
 
 const GAME = document.body.dataset.game;   // ogni sottopagina è un gioco, con le sue sale
 document.body.insertAdjacentHTML('afterbegin', page(GAME));
@@ -35,6 +35,17 @@ const isHost = () => !!R && R.host === me;
 const now = () => Date.now() + offset;
 const at = p => ref(db, `rooms/${code}/${p}`);
 const players = () => Object.entries(R?.players || {}).map(([id, p]) => ({ id, ...p }));
+// Nessun nome: ogni telefono ha un ID anonimo che non si vede mai, a schermo ci sono solo i ruoli.
+// I posti liberi li apre il presentatore (slots); chi tocca per primo un posto lo occupa.
+const teamSize = () => Object.keys(R?.slots || {}).filter(k => k[0] === 'a').length;
+const seatList = () => GAME === 'intesa' ? [['i', 'Intenditore'], ['s1', 'Scambista'], ['s2', 'Scambista']] : Array.from({ length: teamSize() }, (_, i) => [`${i + 1}`, `Concorrente ${i + 1}`]);
+const slotsFor = n => Object.fromEntries((GAME === 'intesa' ? ['i', 's1', 's2'] : Array.from({ length: n }, (_, i) => i + 1)).flatMap(k => [['a_' + k, true], ['b_' + k, true]]));
+const seatOf = id => Object.keys(R?.seats || {}).find(k => R.seats[k] === id);
+const mySeat = () => seatOf(me);
+const seatName = k => seatList().find(x => x[0] === k.slice(2))?.[1] || '';
+const teamOf = id => seatOf(id)?.[0];
+const seatedIn = t => Object.keys(R?.seats || {}).filter(k => k[0] === t).length;
+const roleName = id => { const k = seatOf(id); return k ? `${R.teams[k[0]]}, ${seatName(k).toLowerCase()}` : 'un concorrente' };
 const score = () => ({ a: 0, b: 0, ...(R?.pub?.score || {}) });
 const role = () => R?.pub?.g === 'intesa' ? R.pub.roles?.[me] : undefined;
 
@@ -107,18 +118,17 @@ const listen = c => {
 };
 // un codice dell'altro gioco porta alla pagina giusta
 const elsewhere = (v, c) => { if (!v.game || v.game === GAME || !DIRS[v.game]) return false; location.href = `../${DIRS[v.game]}/${location.search}#${c}`; return true };
-const join = async (c, name) => {
+const join = async c => {
   const s = await get(ref(db, 'rooms/' + c));
   if (!s.exists()) return flash(`Non trovo la sala ${c}. Controlla il codice.`);
   const v = s.val();
   if (elsewhere(v, c)) return;
   if (v.host === me) return listen(c);
-  const ps = Object.values(v.players || {}), n = t => ps.filter(p => p.t === t).length;
-  const t = v.players?.[me]?.t || (n('a') === n('b') ? (Math.random() < .5 ? 'a' : 'b') : n('a') < n('b') ? 'a' : 'b');
+  const p = { on: true, j: v.players?.[me]?.j || Math.round(now()) };
   code = c;
-  await set(at('players/' + me), { n: name, t, on: true });
+  await set(at('players/' + me), p);
   await onDisconnect(at(`players/${me}/on`)).set(false);   // dopo: le regole vogliono che il giocatore esista già
-  ls.set('name', name); ls.set('last-' + GAME, c); flash(); listen(c);
+  ls.set('last-' + GAME, c); flash(); listen(c);
 };
 const parsePairs = t => t.split(/\r?\n/).map(l => l.split(/\s*[|;]\s*/).map(x => x.trim().slice(0, 24)).filter(Boolean)).filter(p => p.length === 2);
 const twoTeams = () => {
@@ -130,7 +140,7 @@ const create = async () => {
   for (let i = 0; i < 6; i++) {
     const c = Array.from({ length: 4 }, () => 'ABCDEFGHJKLMNPQRSTUVZ'[Math.floor(Math.random() * 21)]).join('');
     if ((await get(ref(db, 'rooms/' + c))).exists()) continue;
-    await set(ref(db, 'rooms/' + c), { host: me, game: GAME, at: serverTimestamp(), teams: twoTeams(), pub: { g: 'lobby', score: { a: 0, b: 0 } } });
+    await set(ref(db, 'rooms/' + c), { host: me, game: GAME, at: serverTimestamp(), teams: twoTeams(), ...(GAME === 'intesa' && { slots: slotsFor() }), pub: { g: 'lobby', score: { a: 0, b: 0 } } });
     ls.set('last-' + GAME, c); flash(); return listen(c);
   }
   throw new Error('codici');
@@ -169,7 +179,7 @@ const story = {
   save() { H.hist = [...H.hist.slice(-19), { i: H.i, r: H.r, err: H.err, by: [...H.by], sc: score() }] },
   nextWord(by) { H.by[H.i] = by; H.i++; H.r = H.err = 0 },
   ok() {
-    const t = R.players?.[R.buzz?.u]?.t; if (!t) return story.reopen();
+    const t = teamOf(R.buzz?.u); if (!t) return story.reopen();
     story.save(); const sc = score(); sc[t]++; story.nextWord(t); push(storyPub(sc));
   },
   no() {
@@ -259,7 +269,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && R 
 const buzz = async () => {
   if (pending || R?.buzz || !R?.pub.open || $('buzzer').disabled) return;
   pending = true; render();
-  try { await set(at('buzz'), { u: me, t: serverTimestamp(), k: R.pub.k }); fx.buzz() } catch {}   // rifiutata: qualcuno è arrivato prima
+  try { await set(at('buzz'), { u: me, s: mySeat(), t: serverTimestamp(), k: R.pub.k }); fx.buzz() } catch {}   // rifiutata: qualcuno è arrivato prima
   pending = false; render();
 };
 $('buzzer').addEventListener('pointerdown', e => { if (e.button === 0) buzz() });
@@ -293,7 +303,6 @@ setInterval(() => {
 
 /* ---------- disegno ---------- */
 const btn = (a, t, c = '', dis = false) => `<button data-a="${a}" class="${c}"${dis ? ' disabled' : ''}>${t}</button>`;
-const nameOf = id => R.players?.[id]?.n || 'Qualcuno';
 const tiles = m => `<div class="tiles">${[...m].map((c, i) => c === '_' ? '<i class="h"></i>' : isLetter(c) ? `<i data-p="${i}" data-c="${esc(c)}"${spin.has(i) ? ' class="spin"' : ''}>${spin.has(i) ? rnd() : esc(c)}</i>` : `<i class="sp">${esc(c)}</i>`).join('')}</div><div class="fuse"><i style="width:${letterLeft() / LETTER * 100}%"></i></div><p class="errs">${'●'.repeat(R.pub.err || 0)}${'○'.repeat(ERRORS - (R.pub.err || 0))} errori di fila</p>`;
 const br = t => esc(t).replace(/\n/g, '<br>');
 
@@ -322,18 +331,25 @@ const link = () => location.origin + location.pathname + location.search + '#' +
 const drawLobby = () => {
   $('lCode').textContent = code; $('qr').hidden = !isHost() || qrFor !== code; drawQR();
   const ps = players(), sc = score(), h = isHost();
-  $('lMsg').textContent = h ? (ps.length ? `${ps.length === 1 ? 'Una persona' : ps.length + ' persone'} in sala.` : 'Condividi il codice: chi entra compare qui.') : `Ciao ${nameOf(me)}! Aspettiamo che il presentatore dia il via.`;
-  $('teams').innerHTML = ['a', 'b'].map(t => `<div class="team ${t}"><h2>${esc(R.teams[t])}</h2><div class="pt">${esc(sc[t])}</div><ul>${ps.filter(p => p.t === t).map(p =>
-    `<li class="${p.on === false ? 'off' : ''}"><span>${esc(p.n)}${p.id === me ? ' (tu)' : ''}</span>${h ? `<div class="bt"><button data-mv="${esc(p.id)}" aria-label="Sposta ${esc(p.n)} nell'altra squadra">${t === 'a' ? '→' : '←'}</button><button data-rm="${esc(p.id)}" aria-label="Togli ${esc(p.n)}">✕</button></div>` : ''}</li>`).join('') || '<li>Ancora nessuno</li>'}</ul></div>`).join('');
+  const seat = mySeat();
+  $('lMsg').textContent = h ? (ps.length ? `${ps.length === 1 ? 'Un telefono' : ps.length + ' telefoni'} in sala.` : 'Condividi il codice: chi entra compare qui.')
+    : !teamSize() ? 'Il presentatore sta decidendo quanti giocatori per squadra.' : seat ? `Il tuo ruolo: ${seatName(seat)}, ${R.teams[seat[0]]}. Per cambiarlo tocca un altro posto.` : GAME === 'story' ? 'Scegli la tua squadra: tocca un posto libero.' : 'Tocca il tuo ruolo.';
+  const off = id => R.players?.[id]?.on === false;
+  const list = t => `<div class="seats">${seatList().map(([k, n]) => { const id = R.seats?.[`${t}_${k}`], mine = id === me;
+    return `<button data-seat="${t}_${k}" class="${id ? mine ? 'mine' : 'taken' : ''}"${(h ? !id : id && !mine) ? ' disabled' : ''}><b>${n}</b><small>${!id ? 'libero' : mine ? 'sei tu' : off(id) ? 'scollegato' : 'occupato'}${h && id ? ', tocca per liberare' : ''}</small></button>` }).join('')}</div>`;
+  $('teams').innerHTML = ['a', 'b'].map(t => `<div class="team ${t}"><h2>${esc(R.teams[t])}</h2><div class="pt">${esc(sc[t])}</div>${list(t)}</div>`).join('');
   if (h) {
+    for (const [i, t] of [['nA', 'a'], ['nB', 'b']]) if (document.activeElement !== $(i)) $(i).value = R.teams[t];
     if (GAME === 'story') {
       const s = parseStory($('tStory').value).items.length;
-      $('sInfo').textContent = s ? `${s} parole da scoprire. Chi si prenota per primo risponde.` : 'Non ci sono ancora parole da scoprire.';
-      $('startStory').disabled = !s || !ps.length;
+      const n = teamSize(), a = seatedIn('a'), b = seatedIn('b');
+      $('sInfo').textContent = !s ? 'Non ci sono ancora parole da scoprire.' : !n ? 'Prima scegli quanti giocatori per squadra.' : !a && !b ? `${s} parole da scoprire. Aspetta che scelgano la squadra.` : a !== b ? `Squadre non bilanciate: ${a} contro ${b}.` : `${s} parole da scoprire, ${a} contro ${b}. Si può partire.`;
+      $('startStory').disabled = !s || !a || a !== b;
+      for (const x of $('size').children) x.setAttribute('aria-pressed', +x.dataset.n === n);
     } else {
       const w = parseWords($('tWords').value).good.length;
       $('wInfo').textContent = `${w} parole pronte. Due danno gli indizi, uno indovina.`;
-      $('prepTurn').disabled = !w || !ps.length;
+      $('prepTurn').disabled = !w || !Object.keys(R.seats || {}).length;
     }
   }
   $('leave').textContent = h ? 'Chiudi la sala' : 'Esci'; delete $('leave').dataset.sure;
@@ -344,7 +360,7 @@ const drawScore = () => {
   $('score').innerHTML = ['a', 'b'].map(t => `<div class="${t}"><span class="nm">${esc(R.teams[t])}</span><span class="pt">${esc(sc[t])}</span>${h ? `<button data-t="${t}" data-d="-1" aria-label="Togli un punto">−</button><button data-t="${t}" data-d="1" aria-label="Aggiungi un punto">+</button>` : ''}</div>`).join('');
 };
 const verdict = () => { const s = score(); return s.a === s.b ? 'Parità!' : `In testa: ${R.teams[s.a > s.b ? 'a' : 'b']}!` };
-const whoBox = () => { const p = R.players?.[R.buzz.u]; return `<div class="who ${p?.t === 'b' ? 'b' : 'a'}">${esc(nameOf(R.buzz.u))} ha prenotato</div>` };
+const whoBox = () => { const t = teamOf(R.buzz.u) || 'a'; return `<div class="who ${t}">Prenotato: ${esc(GAME === 'intesa' ? 'Intenditore, ' + R.teams[t] : roleName(R.buzz.u))}</div>` };
 const setBuzzer = (show, can) => {
   const b = $('buzzer'), mine = R.buzz?.u === me && !pending;
   b.hidden = !show; b.disabled = !can || pending || !!R.buzz; b.classList.toggle('mine', mine);
@@ -362,8 +378,8 @@ const drawStory = () => {
   else if (h && H) html += `${br(p.cur.t)}<mark id="cur">${esc(H.items[H.i]?.w)}</mark><span class="next">${H.items.slice(H.i + 1).map(x => `${br(x.t)}<b>${esc(x.w)}</b>`).join('')}${br(H.tail)}</span></div>`;
   else html += `${br(p.cur.t)}<span id="cur">…</span>${tiles(p.cur.m)}</div>`;
   $('stage').innerHTML = html;
-  $('status').textContent = done ? `Finita! ${verdict()}` : R.buzz && !pending ? (R.buzz.u === me ? 'Hai prenotato tu: di\' la parola!' : `Risponde ${nameOf(R.buzz.u)}`) : h ? p.next ? 'Le lettere stanno uscendo.' : 'Leggi fino alla parola evidenziata, poi dai il via.' : `Parola ${(p.s || []).length + 1} di ${p.n}`;
-  setBuzzer(!h && !done && !!R.players?.[me], p.open);
+  $('status').textContent = done ? `Finita! ${verdict()}` : R.buzz && !pending ? (R.buzz.u === me ? 'Hai prenotato tu: di\' la parola!' : `Risponde: ${roleName(R.buzz.u)}`) : h ? p.next ? 'Le lettere stanno uscendo.' : 'Leggi fino alla parola evidenziata, poi dai il via.' : `Parola ${(p.s || []).length + 1} di ${p.n}`;
+  setBuzzer(!h && !done && !!mySeat(), p.open);
   const key = `${(p.s || []).length}${done}`; if (key !== seen) { seen = key; ($('cur') || $('stage')).scrollIntoView({ block: done ? 'start' : 'center' }) }
   if (h) $('ctrl').innerHTML = done ? `<div class="row">${H ? btn('sUndo', 'Annulla') : ''}${btn('lobby', 'Torna alla sala', 'go')}</div>` : !H ? noHost() : R.buzz
     ? `${whoBox()}<div class="row main">${btn('sNo', (p.err || 0) + 1 >= ERRORS ? 'Sbagliata: esce una lettera' : 'Sbagliata', 'no')}${btn('sOk', 'Giusta', 'ok')}</div><div class="row">${btn('sReopen', 'Annulla la prenotazione')}</div>`
@@ -372,16 +388,16 @@ const drawStory = () => {
 
 const RES = { ok: 'giusta!', no: 'sbagliata', foul: 'infrazione', pass: 'passata', time: 'tempo scaduto' };
 const drawIntesa = () => {
-  const p = R.pub, h = isHost(), r = role(), end = p.ph === 'end', who = x => Object.keys(p.roles || {}).filter(i => p.roles[i] === x).map(nameOf).join(' e ');
+  const p = R.pub, h = isHost(), r = role(), end = p.ph === 'end';
   $('clock').hidden = end;
   const last = p.last?.w ? `${p.last.w}: ${RES[p.last.r] || ''}` : '';
-  $('status').textContent = end ? 'Tempo scaduto!' : R.buzz && !pending ? `Tempo fermo: risponde ${nameOf(R.buzz.u)}` : p.ph === 'ready' ? 'Pronti a partire' : p.ph === 'stop' ? 'Tempo fermo' : `Gioca la squadra ${R.teams[p.team]}`;
+  $('status').textContent = end ? 'Tempo scaduto!' : R.buzz && !pending ? "Tempo fermo: risponde l'Intenditore" : p.ph === 'ready' ? 'Pronti a partire' : p.ph === 'stop' ? 'Tempo fermo' : `Gioca la squadra ${R.teams[p.team]}`;
   const card = c => `<div class="word"><div class="big">${esc(c.w)}</div><p class="lead">Parole proibite</p><ul>${(c.f || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
   const idle = t => `<div class="word"><p class="lead">${esc(t)}</p>${last ? `<p>${esc(last)}</p>` : ''}</div>`;
   $('stage').innerHTML = end ? `<div class="word"><div class="big">${p.pts} ${Math.abs(p.pts) === 1 ? 'punto' : 'punti'}</div><p class="lead">${esc(R.teams[p.team])}</p>${last ? `<p>${esc(last)}</p>` : ''}<p>${esc(verdict())}</p></div>`
     : h ? (H?.card ? (last && !p.fresh ? `<p style="text-align:center">${esc(last)}</p>` : '') + (p.fresh ? idle(p.ph === 'ready' ? 'La prima parola compare quando avvii il tempo.' : 'La prossima parola compare quando riavvii il tempo.') : card(H.card)) : '')
     : r === 's' ? (word ? card(word) : idle('La parola compare appena parte il tempo.'))
-    : `<div class="word"><p class="lead">Intenditore: ${esc(who('i'))}</p><p class="lead">Scambisti: ${esc(who('s'))}</p>${last ? `<p>${esc(last)}</p>` : ''}</div>`;
+    : idle('Stai guardando il turno.');
   setBuzzer(r === 'i' && !end, p.ph === 'run');
   if (h) $('ctrl').innerHTML = end ? `<div class="row">${btn('lobby', 'Torna alla sala')}${btn('next', 'Turno dell\'altra squadra', 'go')}</div>` : !H?.card ? noHost()
     : p.ph !== 'run' ? `<div class="row main">${btn('iGo', p.ph === 'ready' ? 'Avvia il tempo' : p.fresh ? 'Riavvia con la prossima parola' : 'Riavvia il tempo', 'go')}</div><div class="row">${btn('lobby', 'Termina il turno')}</div>`
@@ -390,29 +406,22 @@ const drawIntesa = () => {
 };
 
 /* preparazione del turno */
-let S = { team: 'a', roles: {} };
-const openSetup = t => {
-  const ids = players().filter(p => p.t === t && p.on !== false).map(p => p.id), lastI = ls.get('lastI', {})[t];
-  const k = (ids.indexOf(lastI) + 1) % (ids.length || 1), o = [...ids.slice(k), ...ids.slice(0, k)];   // l'Intenditore ruota a ogni turno
-  S = { team: t, roles: Object.fromEntries(o.map((id, i) => [id, i === 0 ? 'i' : i < 3 ? 's' : '-'])) };
-  view = 'setup'; $('rMsg').hidden = true; render();
-};
+let S = { team: 'a' };
+const openSetup = t => { S = { team: t }; view = 'setup'; render() };
+const seated = k => { const id = R.seats?.[`${S.team}_${k}`]; return id && R.players?.[id] ? id : null };
 const drawSetup = () => {
   $('pickTeam').innerHTML = ['a', 'b'].map(t => `<button class="${t}" data-t="${t}" aria-pressed="${S.team === t}">${esc(R.teams[t])}</button>`).join('');
-  const ps = players().filter(p => p.t === S.team);
-  $('roles').innerHTML = ps.map(p => { const v = S.roles[p.id] || '-'; return `<label>${esc(p.n)}<select data-p="${esc(p.id)}">${[['i', 'Intenditore'], ['s', 'Scambista'], ['-', 'Non gioca']].map(([k, n]) => `<option value="${k}"${k === v ? ' selected' : ''}>${n}</option>`).join('')}</select></label>` }).join('') || '<p>In questa squadra non c\'è ancora nessuno.</p>';
+  $('roles').innerHTML = seatList().map(([k, n]) => `<p><b>${n}</b><span>${seated(k) ? R.players[seated(k)].on === false ? 'scollegato' : 'pronto' : 'manca'}</span></p>`).join('');
+  const m = !seated('i') ? "Manca l'Intenditore: deve toccare il suo posto nella sala." : !seated('s1') && !seated('s2') ? 'Manca almeno uno Scambista.' : '';
+  $('rMsg').textContent = m; $('rMsg').hidden = !m; $('startTurn').disabled = !!m;
 };
 $('pickTeam').onclick = e => { const t = e.target.closest('[data-t]')?.dataset.t; if (t) openSetup(t) };
-$('roles').onchange = e => {
-  const id = e.target.dataset.p, v = e.target.value, prev = S.roles[id] || '-';
-  if (v === 'i') for (const k in S.roles) if (S.roles[k] === 'i') S.roles[k] = prev;
-  S.roles[id] = v; drawSetup();
+$('rotate').onclick = () => {
+  const s = k => R.seats?.[`${S.team}_${k}`] || null, p = 'seats/' + S.team + '_';
+  update(ref(db, 'rooms/' + code), { [p + 'i']: s('s1'), [p + 's1']: s('s2'), [p + 's2']: s('i') }).catch(fail);
 };
 $('startTurn').onclick = () => {
-  const ok = Object.fromEntries(Object.entries(S.roles).filter(([id, v]) => v !== '-' && R.players?.[id]?.t === S.team)), n = x => Object.values(ok).filter(v => v === x).length;
-  const m = n('i') !== 1 ? 'Scegli un Intenditore.' : n('s') < 1 ? 'Serve almeno uno Scambista (meglio due).' : n('s') > 2 ? 'Gli Scambisti sono al massimo due.' : '';
-  $('rMsg').textContent = m; $('rMsg').hidden = !m; if (m) return;
-  ls.set('lastI', { ...ls.get('lastI', {}), [S.team]: Object.keys(ok).find(k => ok[k] === 'i') });
+  const ok = Object.fromEntries(seatList().map(([k]) => [seated(k), k[0]]).filter(x => x[0]));
   ls.set('cfg', { secs: $('secs').value, pen: $('pen').value });
   intesa.start(S.team, ok, +$('secs').value * 1000, +$('pen').value);
 };
@@ -420,17 +429,25 @@ if (GAME === 'story') $('startStory').onclick = story.start; else $('prepTurn').
 
 /* sala */
 $('teams').onclick = e => {
-  const b = e.target.closest('button'); if (!b || !isHost()) return;
-  if (b.dataset.mv) { const p = R.players[b.dataset.mv]; if (p) set(at(`players/${b.dataset.mv}/t`), other(p.t)).catch(fail) }
-  if (b.dataset.rm) remove(at('players/' + b.dataset.rm)).catch(fail);
+  const b = e.target.closest('button'); if (!b) return;
+  const seat = b.dataset.seat;
+  if (seat) {
+    if (isHost()) return remove(at('seats/' + seat)).catch(fail);
+    const cur = mySeat(), u = {}; if (cur) u[cur] = null; if (cur !== seat) u[seat] = me;
+    return update(at('seats'), u).catch(() => {});   // rifiutata: posto già preso
+  }
 };
-$('swap').onclick = () => { const p = R.players?.[me]; if (p) set(at(`players/${me}/t`), other(p.t)).catch(() => {}) };
-const fillTeams = t => { $('nA').value = t.a; $('nB').value = t.b };
-$('reroll').onclick = () => fillTeams(R.teams = twoTeams());
-$('tDone').onclick = () => {
-  const a = $('nA').value.trim() || 'Rossi', b = $('nB').value.trim() || 'Blu';
-  view = 'lobby'; set(at('teams'), { a, b }).catch(fail); render(); scrollTo(0, 0);
+if (GAME === 'story') $('size').onclick = e => {
+  const n = +e.target.dataset.n; if (!n) return;
+  const slots = slotsFor(n), seats = Object.fromEntries(Object.entries(R.seats || {}).filter(([k]) => slots[k]));
+  update(ref(db, 'rooms/' + code), { slots, seats }).catch(fail);
 };
+// I nomi scritti dal presentatore arrivano a tutti mentre li digita.
+const typed = () => ({ a: $('nA').value.trim().slice(0, 24) || 'Rossi', b: $('nB').value.trim().slice(0, 24) || 'Blu' });
+let nameT = 0;
+const saveNames = () => { clearTimeout(nameT); if (R && isHost()) { const t = typed(); if (t.a !== R.teams.a || t.b !== R.teams.b) set(at('teams'), t).catch(fail) } };
+for (const i of ['nA', 'nB']) { $(i).oninput = () => { clearTimeout(nameT); nameT = setTimeout(saveNames, 400) }; $(i).onchange = saveNames }
+$('reroll').onclick = () => { clearTimeout(nameT); set(at('teams'), twoTeams()).catch(fail) };
 $('zero').onclick = () => set(at('pub/score'), { a: 0, b: 0 }).catch(fail);
 $('share').onclick = async () => {
   let t = 'Link copiato'; try { await navigator.clipboard.writeText(link()) } catch { t = 'Usa il codice ' + code }
@@ -443,11 +460,11 @@ $('leave').onclick = async () => {
     const c = code; close(); ls.set('last-' + GAME, null);
     try { await remove(ref(db, 'words/' + c)); await remove(ref(db, 'rooms/' + c)) } catch (e) { console.error(e) }
   } else {
-    const c = code; close(); ls.set('last-' + GAME, null);
-    try { await onDisconnect(ref(db, `rooms/${c}/players/${me}/on`)).cancel(); await remove(ref(db, `rooms/${c}/players/${me}`)) } catch (e) { console.error(e) }
+    const c = code, seat = mySeat(); close(); ls.set('last-' + GAME, null);
+    try { await onDisconnect(ref(db, `rooms/${c}/players/${me}/on`)).cancel(); await update(ref(db, 'rooms/' + c), { ...(seat && { ['seats/' + seat]: null }), ['players/' + me]: null }) } catch (e) { console.error(e) }
   }
 };
-document.addEventListener('click', e => { const g = e.target.closest('[data-go]')?.dataset.go; if (g) { view = g; if (g === 'editTeams') fillTeams(R.teams); render(); scrollTo(0, 0) } });
+document.addEventListener('click', e => { const g = e.target.closest('[data-go]')?.dataset.go; if (g) { view = g; render(); scrollTo(0, 0) } });
 
 /* testi del presentatore: si salvano da soli in questo browser */
 const checkStory = () => {
@@ -482,20 +499,19 @@ const cfg = ls.get('cfg', {}); if (cfg.secs) $('secs').value = cfg.secs; if (cfg
 /* ---------- avvio ---------- */
 const busy = async (b, f) => { b.disabled = true; try { await f() } catch (e) { console.error(e); if (!R) code = null; flash('Non riesco a collegarmi. Controlla la connessione e riprova.') } b.disabled = false };
 const login = async () => { me ??= (await signInAnonymously(auth)).user.uid };
-$('fJoin').onsubmit = e => { e.preventDefault(); const c = $('code').value.trim().toUpperCase(), n = $('name').value.trim(); if (!n) return $('name').focus(); busy(e.submitter || $('fJoin').querySelector('button'), async () => { await login(); await join(c, n) }) };
+$('fJoin').onsubmit = e => { e.preventDefault(); const c = $('code').value.trim().toUpperCase(); busy($('fJoin').querySelector('button'), async () => { await login(); await join(c) }) };
 $('create').onclick = () => busy($('create'), async () => { await login(); await create() });
-$('name').value = ls.get('name', '');
 onValue(ref(db, '.info/serverTimeOffset'), s => offset = s.val() || 0);
 let netT = 0; onValue(ref(db, '.info/connected'), s => { clearTimeout(netT); if (s.val()) $('net').hidden = true; else netT = setTimeout(() => $('net').hidden = !R, 2500) });
 const fromHash = async () => {
   const h = location.hash.slice(1).toUpperCase(), c = /^[A-Z]{4}$/.test(h) ? h : ls.get('last-' + GAME);
   if (!c || c === code) return; if (R) return location.reload();
   $('code').value = c;
-  try {   // chi era già in sala rientra da solo dopo un ricaricamento
+  try {   // con il link si entra subito, e chi era già in sala ritrova il suo ruolo
     await login(); const v = (await get(ref(db, 'rooms/' + c))).val();
     if (!v) { if (h) flash(`La sala ${c} non esiste più.`); $('code').value = ''; ls.set('last-' + GAME, null); return }
     if (R || !h || elsewhere(v, c)) return;
-    if (v.host === me) listen(c); else if (v.players?.[me]) await join(c, v.players[me].n);
+    await join(c);
   } catch (e) { console.error(e) }
 };
 addEventListener('hashchange', fromHash);

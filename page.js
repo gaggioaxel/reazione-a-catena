@@ -15,7 +15,6 @@ export const page = game => `<div id="net" role="status" hidden>Connessione pers
   <h1>${NAMES[game]}</h1>
   <p id="homeMsg" class="msg" role="alert" hidden></p>
   <form id="fJoin">
-    <label>Il tuo nome<input id="name" maxlength="20" autocomplete="nickname" required></label>
     <label>Codice della sala<input id="code" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD" required></label>
     <button class="go">Entra nella sala</button>
   </form>
@@ -27,23 +26,23 @@ export const page = game => `<div id="net" role="status" hidden>Connessione pers
 
 <main id="lobby" hidden>
   <header><div><span class="lab">Codice della sala</span><div id="lCode" class="big"></div></div><canvas id="qr" width="8" height="8" aria-label="Codice QR per entrare" hidden></canvas></header>
-  <div class="row host"><button id="share">Copia il link</button><button data-go="editTeams">Nomi delle squadre</button></div>
+  <div class="row host"><button id="share">Copia il link</button></div>
+  <div class="host names"><div class="row"><label>Nome squadra rossa<input id="nA" autocomplete="off"></label><label>Nome squadra blu<input id="nB" autocomplete="off"></label></div>
+  <div class="row"><button id="reroll">Nomi a caso</button><button data-go="editTeams">Elenco delle coppie</button></div></div>
+  ${game === 'story' ? `<div class="host"><p class="lead">Quanti giocatori per squadra?</p><div id="size">${[1, 2, 3, 4, 5, 6].map(n => `<button data-n="${n}">${n}</button>`).join('')}</div></div>` : ''}
   <p id="lMsg" class="lead"></p>
   <div id="teams"></div>
-  <button id="swap" class="player">Passa all'altra squadra</button>
-  <div class="host cards">
+    <div class="host cards">
     ${game === 'story' ? `<section><h2>Le parole mancanti</h2><p id="sInfo"></p><div class="row"><button data-go="editStory">Carica o scrivi il testo</button><button class="go" id="startStory">Inizia</button></div></section>` : `<section><h2>L'intesa vincente</h2><p id="wInfo"></p><div class="row"><button data-go="editWords">Cambia le parole</button><button class="go" id="prepTurn">Prepara il turno</button></div></section>`}
   </div>
   <div class="row"><button id="zero" class="host">Azzera i punti</button><button id="leave">Esci</button></div>
 </main>
 
 <main id="editTeams" hidden>
-  <h2>Nomi delle squadre</h2>
-  <div class="row"><label>Squadra rossa<input id="nA" maxlength="24" autocomplete="off"></label><label>Squadra blu<input id="nB" maxlength="24" autocomplete="off"></label></div>
-  <button id="reroll">Estrai un'altra coppia a caso</button>
+  <h2>Coppie per i nomi a caso</h2>
   <label class="grow">Coppie di rivali da cui estrarre<textarea id="tTeams" rows="10"></textarea></label>
   <p id="pCheck" class="note" role="status"></p>
-  <div class="row bar"><button id="pReset">Rimetti le coppie di partenza</button><button class="go" id="tDone">Fatto</button></div>
+  <div class="row bar"><button id="pReset">Rimetti le coppie di partenza</button><button class="go" data-go="lobby">Fatto</button></div>
 </main>
 
 <main id="editStory" hidden>
@@ -65,9 +64,10 @@ export const page = game => `<div id="net" role="status" hidden>Connessione pers
 </main>
 
 <main id="setup" hidden>
-  <h2>L'intesa vincente: chi gioca?</h2>
+  <h2>Quale squadra gioca?</h2>
   <div id="pickTeam" class="row"></div>
   <div id="roles"></div>
+  <button id="rotate">Ruota i ruoli</button>
   <div class="row"><label>Tempo<select id="secs"><option value="60">60 secondi</option><option value="90">90 secondi</option><option value="120">120 secondi</option></select></label>
   <label>Se sbaglia<select id="pen"><option value="1">Perde 1 punto</option><option value="0">Nessuna penalità</option></select></label></div>
   <p id="rMsg" class="msg" role="alert" hidden></p>
