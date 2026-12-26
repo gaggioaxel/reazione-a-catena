@@ -1,5 +1,28 @@
 // Contenuti di partenza: il presentatore li modifica dal gioco.
-export const TEAMS = ['I Congiuntivi', 'Le Sinapsi', 'I Tre Moschettoni', 'Gli Anelli Mancanti', 'I Lampi di Genio', 'Le Teste Quadre', 'I Paroloni', 'Gli Apostrofi', 'Le Vocali Aperte', 'I Sinonimi', 'I Contrari', 'Gli Accenti Gravi', 'Le Supercazzole', 'I Punti e Virgola', 'Le Forchette', 'I Pesci Fuor d\'Acqua', 'I Bradipi Turbo', 'Le Zie di Campagna', 'I Senza Freni', 'Gli Spaghetti Scotti', 'I Cervelli in Fuga', 'Le Vecchie Glorie', 'I Tasti Dolenti', 'Gli Ultimi Arrivati'];
+export const TEAMS = `Pandoro | Panettone
+Arancini | Arancine
+Ananas sulla Pizza | Italiani Offesi
+Panna nella Carbonara | Guanciale o Morte
+Focaccia nel Cappuccino | Cornetto e Basta
+Vegani | Grigliatori
+Boomer | Gen Z
+Terrapiattisti | NASA
+Complottisti | Poteri Forti
+Comunisti col Rolex | Fascisti su Marte
+Radical Chic | Populisti
+Preti | Mangiapreti
+Monogami | Poliamorosi
+Ex Tossici | Red Flag
+Suocere | Nuore
+Partite IVA | Statali
+Smart Working | Furbetti del Cartellino
+Figli di Papà | Quelli col Mutuo
+Astemi | Quelli dello Spritz
+Juventini | Antijuventini
+Milanesi Imbruttiti | Fuorisede
+Gattari | Cinofili
+iPhone | Android
+Team Totti | Team Ilary`;
 
 export const STORY = `Ieri mattina mi sono svegliato tardi perché non ha suonato la *SVEGLIA*. Sono corso in cucina a preparare il *CAFFÈ*, ma nella fretta ho messo il sale al posto dello *ZUCCHERO*. Sono uscito senza ombrello e naturalmente è arrivato un *TEMPORALE*. Alla fermata ho aspettato mezz'ora l'*AUTOBUS*, e quando è passato era pieno di *TURISTI* che cercavano il *COLOSSEO*. Peccato che fossimo a *GENOVA*!`;
 

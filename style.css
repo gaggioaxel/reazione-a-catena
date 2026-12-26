@@ -33,9 +33,13 @@ header{display:flex;justify-content:space-between;align-items:center;gap:16px}
 .a{background:var(--a);color:#fff}.b{background:var(--b);color:#fff}
 .team h2{font-size:20px}.team .pt{font:400 34px/1.2 "Dela Gothic One",Impact,sans-serif}
 .team ul{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:6px}
-.team li{display:flex;align-items:center;gap:6px;font-weight:700}.team li span{flex:1;overflow-wrap:anywhere}
+.team li{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-weight:700}.team li span{flex:1 0 auto;max-width:100%;overflow-wrap:anywhere}
 .team li.off span{opacity:.75;text-decoration:line-through}
 .team li button{min-height:44px;min-width:40px;padding:0 8px;background:#0003;color:#fff;font-size:14px}
+.bt{display:flex;gap:6px;margin-left:auto}
+.btn{display:grid;place-items:center;min-height:50px;font-weight:700;color:inherit;text-underline-offset:4px}
+.card{display:grid;gap:6px;border-radius:20px;padding:20px;text-decoration:none;min-height:130px;align-content:center}
+.card:focus-visible,.btn:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
 .cards{display:grid;gap:14px}
 .cards section{display:grid;gap:10px;border-top:3px solid var(--ink);padding-top:14px}
 .bar{position:sticky;bottom:0;background:var(--bg);padding:10px 0 calc(6px + env(safe-area-inset-bottom,0px));margin-top:auto}
@@ -43,8 +47,8 @@ header{display:flex;justify-content:space-between;align-items:center;gap:16px}
 #roles{display:grid;gap:10px}#roles label{grid-template-columns:1fr 170px;align-items:center;font-size:18px}
 /* gioco */
 #score{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-#score>div{border-radius:14px;padding:8px 12px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:6px 8px;line-height:1.15;font-weight:700;font-size:15px}
-#score .nm{overflow-wrap:break-word;hyphens:auto}#score .pt{text-align:right;font:400 28px/1 "Dela Gothic One",Impact,sans-serif}
+#score>div{border-radius:14px;padding:8px 12px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:center;gap:6px 8px;line-height:1.15;font-weight:700;font-size:15px}
+#score button{grid-column:span 2}#score .nm{grid-column:span 3;overflow-wrap:break-word;hyphens:auto}#score .pt{text-align:right;font:400 28px/1 "Dela Gothic One",Impact,sans-serif}
 #score button{min-height:44px;width:100%;padding:0;background:#0003;color:#fff;font-size:20px}
 #clock{font-size:clamp(76px,26vw,120px);text-align:center;font-variant-numeric:tabular-nums;line-height:1}
 #clock.low{color:var(--no)}#clock.ice{color:var(--b)}
@@ -58,6 +62,8 @@ header{display:flex;justify-content:space-between;align-items:center;gap:16px}
 .tiles i{font:400 clamp(20px,6vw,30px)/1 "Dela Gothic One",Impact,sans-serif;display:grid;place-items:center;width:clamp(28px,8.4vw,44px);height:clamp(38px,11vw,56px);background:#fff;border-radius:8px;box-shadow:0 4px 0 var(--deep)}
 .tiles i.h{background:var(--ink)}.tiles i.sp{background:none;box-shadow:none;width:14px}
 .tiles i.spin{background:var(--b);color:#fff}
+.ishost .story{margin-top:14px}
+#cur{scroll-margin:120px}
 .fuse{height:10px;border-radius:5px;background:var(--deep);margin-top:16px;overflow:hidden}.fuse i{display:block;height:100%;background:var(--ink)}
 .errs{font-size:15px;font-weight:700;margin-top:6px;line-height:1.4}
 #ctrl .row>*{flex-basis:90px}
@@ -74,4 +80,4 @@ body.solo #buzzer{flex:1}body.solo #score,body.solo #clock,body.solo #stage,body
 #ctrl .main button{min-height:72px;font-size:20px}
 .who{border-radius:14px;padding:12px;text-align:center;font-weight:800;font-size:20px;color:#fff}
 #score button{min-width:44px}
-@media(min-width:900px){#lobby{max-width:900px}.cards{grid-template-columns:1fr 1fr}#game{max-width:820px}}
+@media(min-width:900px){#lobby{max-width:900px}#game{max-width:820px}}
