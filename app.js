@@ -1,9 +1,9 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
 import { initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, inMemoryPersistence, signInAnonymously, connectAuthEmulator } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import { getDatabase, connectDatabaseEmulator, ref, get, set, update, remove, onValue, onDisconnect, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-database.js';
-import { firebaseConfig } from './config.js?v=5';
-import { TEAMS, STORY, WORDS } from './data.js?v=5';
-import { page, DIRS } from './page.js?v=5';
+import { firebaseConfig } from './config.js?v=6';
+import { TEAMS, STORY, WORDS } from './data.js?v=6';
+import { page, DIRS } from './page.js?v=6';
 
 const GAME = document.body.dataset.game;   // ogni sottopagina è un gioco, con le sue sale
 document.body.insertAdjacentHTML('afterbegin', page(GAME));

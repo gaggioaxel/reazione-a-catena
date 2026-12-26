@@ -26,10 +26,10 @@ textarea{resize:vertical;line-height:1.5}
 #net{position:fixed;inset:0 0 auto;z-index:5;background:var(--no);color:#fff;text-align:center;font-weight:700;padding:calc(8px + env(safe-area-inset-top,0px)) 12px 8px}
 #chain{display:block;width:calc(100% + 36px);margin:-18px -18px 0;height:auto;background:var(--deep)}
 header{display:flex;justify-content:space-between;align-items:center;gap:16px}
-#lCode{font-size:clamp(46px,15vw,72px);letter-spacing:.06em}
+#lCode{font-size:clamp(34px,11.5vw,72px);letter-spacing:.04em}
 #qr{width:128px;height:128px;image-rendering:pixelated;border-radius:10px;background:#fff;padding:6px}
 #teams{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.team{border-radius:18px;padding:14px;color:#fff;min-height:150px;overflow-wrap:break-word}
+.team{border-radius:18px;padding:12px 10px;color:#fff;min-height:150px;overflow-wrap:break-word}
 .a{background:var(--a);color:#fff}.b{background:var(--b);color:#fff}
 .team h2{font-size:20px}.team .pt{font:400 34px/1.2 "Dela Gothic One",Impact,sans-serif}
 #size{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:8px}#size button{padding:0;font-size:20px}#size [aria-pressed=true]{background:var(--ink);color:#fff}
@@ -42,7 +42,8 @@ header{display:flex;justify-content:space-between;align-items:center;gap:16px}
 #pickTeam button{min-height:60px}#pickTeam button[aria-pressed=false]{background:#fff;color:var(--ink)}#pickTeam button[aria-pressed=true]{box-shadow:0 0 0 4px var(--ink)}
 #roles{display:grid;gap:8px}#roles p{display:flex;justify-content:space-between;background:#fff;border-radius:12px;padding:12px 14px;font-size:18px}
 .seats{display:grid;gap:8px;margin-top:10px}
-.seats button{display:grid;text-align:left;background:#fff;color:var(--ink);line-height:1.25;padding:9px 12px}
+.seats button{display:grid;text-align:left;background:#fff;color:var(--ink);line-height:1.25;padding:9px 10px;font-size:15px;white-space:normal}
+.seats b{white-space:nowrap}
 .seats button:disabled{opacity:1}.seats .taken{background:#0003;color:#fff}.seats .mine{background:var(--ink);color:#fff}
 .seats small{font-size:14px;font-weight:500}
 /* gioco */
@@ -83,3 +84,4 @@ body.solo #buzzer{flex:1}body.solo #score,body.solo #clock,body.solo #stage,body
 @media(min-width:900px){#lobby{max-width:900px}#game{max-width:820px}}
 
 .names{display:grid;gap:10px}
+@media(max-width:350px){#lCode{font-size:32px}#qr{width:104px;height:104px}.seats button{font-size:13px;padding:9px 7px}}
