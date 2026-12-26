@@ -6,7 +6,7 @@ Gioco di parole a squadre, con un presentatore e una sala d'attesa. Ognuno gioca
 
 ## I giochi
 
-- **Le parole mancanti.** Il presentatore scrive un testo (o carica un file txt) con le parole da scoprire in maiuscolo tra asterischi, `*SVEGLIA*`, e lo legge. Chi si prenota per primo dice la parola: se è giusta viene rivelata e la squadra fa un punto, se è sbagliata compare una lettera in più.
+- **Le parole mancanti.** Il presentatore scrive un testo (o carica un file txt) con le parole da scoprire in maiuscolo tra asterischi, `*SVEGLIA*`, e lo legge. Chi si prenota per primo dice la parola: se è giusta viene rivelata e la squadra fa un punto, altrimenti si riapre la prenotazione. Una lettera esce ogni 3 secondi dall'ultima, oppure dopo 3 errori di fila: vale quello che arriva prima. Il conto parte quando il presentatore dà il via e si ferma mentre qualcuno risponde.
 - **L'intesa vincente.** Due Scambisti vedono la parola e quelle proibite, l'Intenditore ha solo il tasto «Prenota», che ferma il tempo. Il presentatore giudica e riavvia: solo allora compare la parola successiva.
 
 Le parole si scrivono una per riga: `Ombrello: pioggia, bagnare, aprire`.

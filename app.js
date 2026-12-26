@@ -67,6 +67,7 @@ const fx = {
   buzz() { tone(620, .12, 0, 'square', .12); tone(930, .3, .1, 'square', .12) },
   ok() { tone(880, .12); tone(1320, .2, .08) },
   no() { tone(150, .45, 0, 'sawtooth', .2) },
+  shuffle() { for (let i = 0; i < 10; i++) tone(500 + Math.random() * 900, .04, i * .065, 'square', .04); tone(1200, .15, .7) },
   tick() { tone(1000, .05, 0, 'square', .05) },
   end() { [392, 330, 262].forEach((f, i) => tone(f, .4, i * .2)) }
 };
@@ -134,32 +135,50 @@ const push = (pub, w) => {
 };
 const toLobby = () => { H = null; view = 'lobby'; push({ g: 'lobby', score: score() }, null) };
 
-/* storiella */
-const storyPub = sc => {
+/* le parole mancanti: una lettera ogni 3 secondi dall'ultima, oppure dopo 3 errori di fila */
+const LETTER = 3000, ERRORS = 3;
+const letterLeft = () => { const p = R.pub; return p.next ? Math.max(0, Math.min(LETTER, p.next - (R.buzz ? R.buzz.t : now()))) : p.lf ?? LETTER };
+const storyPub = (sc, run = false, ms = LETTER) => {
   const done = H.i >= H.items.length;
   const s = H.items.slice(0, H.i).map((x, i) => ({ t: x.t, w: x.w, by: H.by[i] }));
   const p = { g: 'story', score: sc, open: !done, s, n: H.items.length };
-  if (done) p.tail = H.tail; else p.cur = { t: H.items[H.i].t, m: mask(H.items[H.i].w, H.r) };
+  if (done) p.tail = H.tail;
+  else { p.cur = { t: H.items[H.i].t, m: mask(H.items[H.i].w, H.r) }; p.err = H.err; if (run) p.next = Math.round(now() + ms); else p.lf = ms }
   return p;
 };
+// Ritocchi che non devono cancellare una prenotazione in arrivo.
+const patch = o => { ls.set('game', H); return update(at('pub'), o).catch(fail) };
 const story = {
   start() {
     const p = parseStory($('tStory').value);
     if (!p.items.length) { view = 'editStory'; return render() }
-    H = { code, g: 'story', ...p, i: 0, r: 0, by: [], hist: [] }; push(storyPub(score()), null);
+    H = { code, g: 'story', ...p, i: 0, r: 0, err: 0, by: [], hist: [] }; push(storyPub(score()), null);
   },
-  save() { H.hist = [...H.hist.slice(-19), { i: H.i, r: H.r, by: [...H.by], sc: score() }] },
+  save() { H.hist = [...H.hist.slice(-19), { i: H.i, r: H.r, err: H.err, by: [...H.by], sc: score() }] },
+  nextWord(by) { H.by[H.i] = by; H.i++; H.r = H.err = 0 },
   ok() {
     const t = R.players?.[R.buzz?.u]?.t; if (!t) return story.reopen();
-    story.save(); const sc = score(); sc[t]++; H.by[H.i] = t; H.i++; H.r = 0; push(storyPub(sc));
+    story.save(); const sc = score(); sc[t]++; story.nextWord(t); push(storyPub(sc));
   },
-  letter() {
-    story.save(); H.r++;
-    if (H.r >= letters(H.items[H.i].w)) { H.by[H.i] = '-'; H.i++; H.r = 0 }
-    push(storyPub(score()));
+  no() {
+    story.save();
+    if (++H.err >= ERRORS) return story.reveal();
+    push(storyPub(score(), !!R.pub.next, Math.max(300, letterLeft())));
   },
-  reopen() { push(storyPub(score())) },
-  undo() { const h = H.hist.pop(); if (!h) return; H.i = h.i; H.r = h.r; H.by = h.by; push(storyPub(h.sc)) }
+  letter() { story.save(); story.reveal() },
+  reveal() {
+    H.r++; H.err = 0;
+    if (H.r >= letters(H.items[H.i].w)) { story.nextWord('-'); push(storyPub(score())) }   // uscita tutta: nessun punto
+    else push(storyPub(score(), !!R.pub.next));
+  },
+  auto() {
+    if (H.r + 1 >= letters(H.items[H.i].w)) return story.letter();
+    H.r++; H.err = 0; patch({ 'cur/m': mask(H.items[H.i].w, H.r), err: 0, next: Math.round(now() + LETTER) });
+  },
+  go() { patch({ next: Math.round(now() + letterLeft()), lf: null }) },
+  stop() { patch({ next: null, lf: letterLeft() }) },
+  reopen() { push(storyPub(score(), !!R.pub.next, Math.max(300, letterLeft()))) },
+  undo() { const h = H.hist.pop(); if (!h) return; H.i = h.i; H.r = h.r; H.err = h.err; H.by = h.by; push(storyPub(h.sc)) }
 };
 
 /* l'intesa vincente */
@@ -188,7 +207,7 @@ const intesa = {
 };
 
 const acts = {
-  sOk: story.ok, sNo: story.letter, sLetter: story.letter, sReopen: story.reopen, sUndo: story.undo,
+  sOk: story.ok, sNo: story.no, sGo: story.go, sStop: story.stop, sLetter: story.letter, sReopen: story.reopen, sUndo: story.undo,
   iGo: intesa.go, iPause: intesa.pause, iPass: intesa.pass,
   iOk: () => intesa.judge(1, 'ok'), iNo: () => intesa.judge(-H.pen, 'no'), iFoul: () => intesa.judge(-H.pen, 'foul'),
   next: () => { const t = other(R.pub.team); toLobby(); openSetup(t) }, lobby: toLobby
@@ -208,6 +227,11 @@ $('score').onclick = e => {
 const react = old => {
   const p = R.pub, o = old?.pub;
   if (R.buzz && !old?.buzz) { if (R.buzz.u !== me || !pending) fx.buzz(); navigator.vibrate?.(80) }
+  if (p.g === 'story' && o?.g === 'story' && p.cur && (p.s || []).length === (o.s || []).length) {
+    const was = [...(o.cur?.m || '')]; let n = 0;
+    [...p.cur.m].forEach((c, i) => { if (was[i] === '_' && c !== '_') { spin.set(i, performance.now() + SPIN); n++ } });
+    if (n) fx.shuffle();
+  } else spin.clear();
   if (o && o.k !== p.k && p.g !== 'lobby' && o.g === p.g) {
     const d = p.score.a + p.score.b - o.score.a - o.score.b;
     if (p.ph === 'end' && p.last?.r === 'time') fx.end(); else if (d > 0) fx.ok(); else if (d < 0 || (old.buzz && !R.buzz && p.ph !== 'run')) fx.no();
@@ -229,6 +253,22 @@ const buzz = async () => {
 $('buzzer').addEventListener('pointerdown', e => { if (e.button === 0) buzz() });
 $('buzzer').addEventListener('click', buzz);
 
+/* effetto del programma: la lettera nuova scorre a caso prima di fermarsi */
+const SPIN = matchMedia('(prefers-reduced-motion:reduce)').matches ? 0 : 750, spin = new Map(), ABC = 'ABCDEFGHILMNOPQRSTUVZ';
+const rnd = () => ABC[Math.floor(Math.random() * ABC.length)];
+setInterval(() => {
+  for (const [i, end] of spin) {
+    const e = document.querySelector(`.tiles i[data-p="${i}"]`), stop = performance.now() >= end;
+    if (stop) spin.delete(i);
+    if (e) { e.textContent = stop ? e.dataset.c : rnd(); e.classList.toggle('spin', !stop) }
+  }
+}, 60);
+setInterval(() => {
+  const p = R?.pub; if (p?.g !== 'story' || !p.cur) return;
+  const f = document.querySelector('.fuse i'); if (f) f.style.width = letterLeft() / LETTER * 100 + '%';
+  if (isHost() && H && p.next && !R.buzz && now() >= p.next) story.auto();
+}, 100);
+
 let sec = -1, closing = false;
 setInterval(() => {
   if (R?.pub.g !== 'intesa') return;
@@ -242,7 +282,7 @@ setInterval(() => {
 /* ---------- disegno ---------- */
 const btn = (a, t, c = '', dis = false) => `<button data-a="${a}" class="${c}"${dis ? ' disabled' : ''}>${t}</button>`;
 const nameOf = id => R.players?.[id]?.n || 'Qualcuno';
-const tiles = m => `<div class="tiles">${[...m].map(c => c === '_' ? '<i class="h"></i>' : isLetter(c) ? `<i>${esc(c)}</i>` : `<i class="sp">${esc(c)}</i>`).join('')}</div>`;
+const tiles = m => `<div class="tiles">${[...m].map((c, i) => c === '_' ? '<i class="h"></i>' : isLetter(c) ? `<i data-p="${i}" data-c="${esc(c)}"${spin.has(i) ? ' class="spin"' : ''}>${spin.has(i) ? rnd() : esc(c)}</i>` : `<i class="sp">${esc(c)}</i>`).join('')}</div><div class="fuse"><i style="width:${letterLeft() / LETTER * 100}%"></i></div><p class="errs">${'●'.repeat(R.pub.err || 0)}${'○'.repeat(ERRORS - (R.pub.err || 0))} errori di fila</p>`;
 const br = t => esc(t).replace(/\n/g, '<br>');
 
 function render() {
@@ -305,12 +345,12 @@ const drawStory = () => {
   else if (h && H) html += `${br(p.cur.t)}<mark id="cur">${esc(H.items[H.i]?.w)}</mark><span class="next">${H.items.slice(H.i + 1).map(x => `${br(x.t)}<b>${esc(x.w)}</b>`).join('')}${br(H.tail)}</span></div>${tiles(p.cur.m)}`;
   else html += `${br(p.cur.t)}<span id="cur">…</span>${tiles(p.cur.m)}</div>`;
   $('stage').innerHTML = html;
-  $('status').textContent = done ? `Finita! ${verdict()}` : R.buzz && !pending ? (R.buzz.u === me ? 'Hai prenotato tu: di\' la parola!' : `Risponde ${nameOf(R.buzz.u)}`) : h ? 'Leggi fino alla parola evidenziata.' : `Parola ${(p.s || []).length + 1} di ${p.n}`;
+  $('status').textContent = done ? `Finita! ${verdict()}` : R.buzz && !pending ? (R.buzz.u === me ? 'Hai prenotato tu: di\' la parola!' : `Risponde ${nameOf(R.buzz.u)}`) : h ? p.next ? 'Le lettere stanno uscendo.' : 'Leggi fino alla parola evidenziata, poi dai il via.' : `Parola ${(p.s || []).length + 1} di ${p.n}`;
   setBuzzer(!h && !done && !!R.players?.[me], p.open);
-  const key = p.k + (p.cur?.m || 'fine'); if (key !== seen) { seen = key; ($('cur') || $('stage')).scrollIntoView({ block: done ? 'start' : 'center' }) }
+  const key = `${(p.s || []).length}${done}`; if (key !== seen) { seen = key; ($('cur') || $('stage')).scrollIntoView({ block: done ? 'start' : 'center' }) }
   if (h) $('ctrl').innerHTML = done ? `<div class="row">${H ? btn('sUndo', 'Annulla') : ''}${btn('lobby', 'Torna alla sala', 'go')}</div>` : !H ? noHost() : R.buzz
-    ? `${whoBox()}<div class="row main">${btn('sNo', 'Sbagliata: +1 lettera', 'no')}${btn('sOk', 'Giusta', 'ok')}</div><div class="row">${btn('sReopen', 'Annulla la prenotazione')}</div>`
-    : `<div class="row">${btn('sLetter', 'Dai una lettera', 'go')}${btn('sUndo', 'Annulla', '', !H.hist.length)}${btn('lobby', 'Termina')}</div>`;
+    ? `${whoBox()}<div class="row main">${btn('sNo', (p.err || 0) + 1 >= ERRORS ? 'Sbagliata: esce una lettera' : 'Sbagliata', 'no')}${btn('sOk', 'Giusta', 'ok')}</div><div class="row">${btn('sReopen', 'Annulla la prenotazione')}</div>`
+    : `<div class="row main">${p.next ? btn('sStop', 'Ferma le lettere') : btn('sGo', 'Via alle lettere', 'go')}</div><div class="row">${btn('sLetter', '+1 lettera')}${btn('sUndo', 'Annulla', '', !H.hist.length)}${btn('lobby', 'Termina')}</div>`;
 };
 
 const RES = { ok: 'giusta!', no: 'sbagliata', foul: 'infrazione', pass: 'passata', time: 'tempo scaduto' };
