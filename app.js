@@ -1,0 +1,438 @@
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
+import { initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, inMemoryPersistence, signInAnonymously, connectAuthEmulator } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
+import { getDatabase, connectDatabaseEmulator, ref, get, set, update, remove, onValue, onDisconnect, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-database.js';
+import { firebaseConfig } from './config.js';
+import { TEAMS, STORY, WORDS } from './data.js';
+
+const EMU = ['localhost', '127.0.0.1'].includes(location.hostname) && location.search.includes('emu');
+const app = initializeApp(EMU ? { apiKey: 'demo', projectId: 'demo-catena', databaseURL: 'https://demo-catena-default-rtdb.firebaseio.com' } : firebaseConfig);
+const auth = initializeAuth(app, { persistence: [indexedDBLocalPersistence, browserLocalPersistence, inMemoryPersistence] });
+const db = getDatabase(app);
+if (EMU) { connectAuthEmulator(auth, 'http://127.0.0.1:9199', { disableWarnings: true }); connectDatabaseEmulator(db, '127.0.0.1', 9100); }
+
+const $ = i => document.getElementById(i);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const ls = {
+  get(k, d = null) { try { return JSON.parse(localStorage.getItem('catena-' + k)) ?? d } catch { return d } },
+  set(k, v) { try { localStorage.setItem('catena-' + k, JSON.stringify(v)) } catch {} }
+};
+const shuffle = a => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]] } return a };
+const other = t => t === 'a' ? 'b' : 'a';
+
+let me = null;          // uid anonimo
+let code = null;        // sala aperta
+let R = null;           // copia della sala
+let word = null;        // parola segreta, solo per gli Scambisti
+let H = null;           // stato privato del presentatore (storiella e mazzo), solo su questo dispositivo
+let view = 'home';      // schermata scelta dal presentatore quando la sala è in attesa
+let offset = 0, pending = false, stops = [], stopWord = null, wasIn = false;
+
+const isHost = () => !!R && R.host === me;
+const now = () => Date.now() + offset;
+const at = p => ref(db, `rooms/${code}/${p}`);
+const players = () => Object.entries(R?.players || {}).map(([id, p]) => ({ id, ...p }));
+const score = () => ({ a: 0, b: 0, ...(R?.pub?.score || {}) });
+const role = () => R?.pub?.g === 'intesa' ? R.pub.roles?.[me] : undefined;
+
+/* ---------- testi ---------- */
+const parseStory = t => {
+  const p = t.split(/\*+([^*\n]*[\p{L}\p{N}][^*\n]*)\*+/u), items = [];   // *PAROLA*
+  for (let i = 0; i + 1 < p.length; i += 2) items.push({ t: p[i], w: p[i + 1].trim() });
+  return { items, tail: p.at(-1) };
+};
+const parseWords = t => {
+  const good = [], bad = [];
+  t.split(/\r?\n/).forEach((l, i) => {
+    if (!l.trim()) return;
+    const k = l.indexOf(':'), w = (k < 0 ? l : l.slice(0, k)).trim(), f = k < 0 ? [] : l.slice(k + 1).split(/[,;]/).map(x => x.trim()).filter(Boolean);
+    w && f.length ? good.push({ w, f }) : bad.push(i + 1);
+  });
+  return { good, bad };
+};
+const isLetter = c => /[\p{L}\p{N}]/u.test(c);
+const letters = w => [...w].filter(isLetter).length;
+const mask = (w, r) => [...w].map(c => !isLetter(c) ? c : r-- > 0 ? c : '_').join('');
+
+/* ---------- suoni ---------- */
+let ac = null;
+const wake = () => { try { ac ??= new (window.AudioContext || window.webkitAudioContext)(); if (ac.state !== 'running') ac.resume().catch(() => {}) } catch {} };
+addEventListener('pointerdown', wake, true);
+const tone = (f, d, t0 = 0, type = 'triangle', v = .2) => {
+  if (!ac || ac.state !== 'running') return;
+  const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime + t0;
+  o.type = type; o.frequency.value = f; g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(.001, t + d);
+  o.connect(g).connect(ac.destination); o.start(t); o.stop(t + d);
+};
+const fx = {
+  buzz() { tone(620, .12, 0, 'square', .12); tone(930, .3, .1, 'square', .12) },
+  ok() { tone(880, .12); tone(1320, .2, .08) },
+  no() { tone(150, .45, 0, 'sawtooth', .2) },
+  tick() { tone(1000, .05, 0, 'square', .05) },
+  end() { [392, 330, 262].forEach((f, i) => tone(f, .4, i * .2)) }
+};
+
+/* ---------- entrare e uscire ---------- */
+const flash = t => { $('homeMsg').textContent = t || ''; $('homeMsg').hidden = !t };
+const close = msg => {
+  stops.forEach(f => f()); stops = []; stopWord?.(); stopWord = null;
+  code = R = word = H = null; wasIn = pending = false; view = 'home';
+  history.replaceState(null, '', location.pathname + location.search);
+  flash(msg); render();
+};
+const listen = c => {
+  stops.forEach(f => f()); code = c; H = ls.get('game');
+  if (H?.code !== c) H = null;
+  if (location.hash !== '#' + c) history.replaceState(null, '', location.pathname + location.search + '#' + c);
+  view = 'lobby';
+  stops = [
+    onValue(ref(db, 'rooms/' + c), s => {
+      const old = R; R = s.val();
+      if (!R) return close('La sala è stata chiusa.');
+      if (!isHost()) {
+        if (R.players?.[me]) wasIn = true;
+        else if (wasIn) return close('Il presentatore ti ha tolto dalla sala.');
+      }
+      react(old); render();
+    }, () => close('Non riesco a leggere la sala. Riprova.')),
+    onValue(ref(db, '.info/connected'), s => {
+      if (!s.val() || !code) return;
+      if (R?.players?.[me]) { onDisconnect(at(`players/${me}/on`)).set(false); set(at(`players/${me}/on`), true).catch(() => {}) }
+    })
+  ];
+};
+const join = async (c, name) => {
+  const s = await get(ref(db, 'rooms/' + c));
+  if (!s.exists()) return flash(`Non trovo la sala ${c}. Controlla il codice.`);
+  const v = s.val();
+  if (v.host === me) return listen(c);
+  const ps = Object.values(v.players || {}), n = t => ps.filter(p => p.t === t).length;
+  const t = v.players?.[me]?.t || (n('a') === n('b') ? (Math.random() < .5 ? 'a' : 'b') : n('a') < n('b') ? 'a' : 'b');
+  code = c;
+  await set(at('players/' + me), { n: name, t, on: true });
+  await onDisconnect(at(`players/${me}/on`)).set(false);   // dopo: le regole vogliono che il giocatore esista già
+  ls.set('name', name); ls.set('last', c); flash(); listen(c);
+};
+const twoTeams = () => { const [a, b] = shuffle(TEAMS); return { a, b } };
+const create = async () => {
+  for (let i = 0; i < 6; i++) {
+    const c = Array.from({ length: 4 }, () => 'ABCDEFGHJKLMNPQRSTUVZ'[Math.floor(Math.random() * 21)]).join('');
+    if ((await get(ref(db, 'rooms/' + c))).exists()) continue;
+    await set(ref(db, 'rooms/' + c), { host: me, at: serverTimestamp(), teams: twoTeams(), pub: { g: 'lobby', score: { a: 0, b: 0 } } });
+    ls.set('last', c); flash(); return listen(c);
+  }
+  throw new Error('codici');
+};
+
+/* ---------- presentatore: scritture ---------- */
+const fail = e => { console.error(e); $('status').textContent = 'Non salvato: controlla la connessione e riprova.' };
+// Stato pubblico, prenotazione e parola segreta cambiano insieme, in un'unica scrittura.
+const push = (pub, w) => {
+  ls.set('game', H);
+  const u = { [`rooms/${code}/pub`]: { ...pub, k: (R.pub.k || 0) + 1 }, [`rooms/${code}/buzz`]: null };
+  if (w !== undefined) u['words/' + code] = w;
+  return update(ref(db), u).catch(fail);
+};
+const toLobby = () => { H = null; view = 'lobby'; push({ g: 'lobby', score: score() }, null) };
+
+/* storiella */
+const storyPub = sc => {
+  const done = H.i >= H.items.length;
+  const s = H.items.slice(0, H.i).map((x, i) => ({ t: x.t, w: x.w, by: H.by[i] }));
+  const p = { g: 'story', score: sc, open: !done, s, n: H.items.length };
+  if (done) p.tail = H.tail; else p.cur = { t: H.items[H.i].t, m: mask(H.items[H.i].w, H.r) };
+  return p;
+};
+const story = {
+  start() {
+    const p = parseStory($('tStory').value);
+    if (!p.items.length) { view = 'editStory'; return render() }
+    H = { code, g: 'story', ...p, i: 0, r: 0, by: [], hist: [] }; push(storyPub(score()), null);
+  },
+  save() { H.hist = [...H.hist.slice(-19), { i: H.i, r: H.r, by: [...H.by], sc: score() }] },
+  ok() {
+    const t = R.players?.[R.buzz?.u]?.t; if (!t) return story.reopen();
+    story.save(); const sc = score(); sc[t]++; H.by[H.i] = t; H.i++; H.r = 0; push(storyPub(sc));
+  },
+  letter() {
+    story.save(); H.r++;
+    if (H.r >= letters(H.items[H.i].w)) { H.by[H.i] = '-'; H.i++; H.r = 0 }
+    push(storyPub(score()));
+  },
+  reopen() { push(storyPub(score())) },
+  undo() { const h = H.hist.pop(); if (!h) return; H.i = h.i; H.r = h.r; H.by = h.by; push(storyPub(h.sc)) }
+};
+
+/* l'intesa vincente */
+const draw = () => {
+  if (!H.deck.length) H.deck = shuffle(parseWords($('tWords').value).good);
+  H.card = H.deck.shift();
+  ls.set('used', [...new Set([...ls.get('used', []), H.card.w])]);
+};
+const left = () => { const p = R.pub; return p.ph === 'run' ? Math.max(0, Math.min(p.left, p.end - (R.buzz ? R.buzz.t : now()))) : p.left };
+const intesa = {
+  start(team, roles, ms, pen) {
+    const all = parseWords($('tWords').value).good, used = ls.get('used', []);
+    let deck = all.filter(x => !used.includes(x.w));
+    if (!deck.length) { deck = all; ls.set('used', []) }
+    H = { code, g: 'intesa', deck: shuffle(deck), pen }; draw();
+    push({ g: 'intesa', ph: 'ready', open: false, team, roles, left: ms, pts: 0, pass: 0, fresh: true, score: score() }, null);
+  },
+  go() { const p = R.pub, l = left(); push({ ...p, ph: 'run', open: true, left: l, end: Math.round(now() + l), last: null, fresh: null }, H.card) },
+  pause() { push({ ...R.pub, ph: 'stop', open: false, left: left(), end: null }) },
+  judge(d, why) {
+    const p = R.pub, l = left(), sc = score(), last = { w: H.card.w, r: why }; sc[p.team] += d; draw();
+    push({ ...p, ph: l > 0 ? 'stop' : 'end', open: false, left: l, end: null, pts: p.pts + d, score: sc, last, fresh: true }, null);
+  },
+  pass() { const p = R.pub, l = left(), last = { w: H.card.w, r: 'pass' }; draw(); push({ ...p, left: l, pass: p.pass + 1, last }, H.card) },
+  end() { return push({ ...R.pub, ph: 'end', open: false, left: 0, end: null, last: { w: H?.card?.w || '', r: 'time' } }, null) }
+};
+
+const acts = {
+  sOk: story.ok, sNo: story.letter, sLetter: story.letter, sReopen: story.reopen, sUndo: story.undo,
+  iGo: intesa.go, iPause: intesa.pause, iPass: intesa.pass,
+  iOk: () => intesa.judge(1, 'ok'), iNo: () => intesa.judge(-H.pen, 'no'), iFoul: () => intesa.judge(-H.pen, 'foul'),
+  next: () => { const t = other(R.pub.team); toLobby(); openSetup(t) }, lobby: toLobby
+};
+let lastAct = 0;
+$('ctrl').onclick = e => {
+  const a = e.target.closest('[data-a]')?.dataset.a;
+  if (!a || performance.now() - lastAct < 250) return;   // evita il doppio tocco sul tasto che cambia sotto il dito
+  lastAct = performance.now(); acts[a]();
+};
+$('score').onclick = e => {
+  const b = e.target.closest('[data-d]'); if (!b || !isHost()) return;
+  const t = b.dataset.t; set(at('pub/score/' + t), score()[t] + +b.dataset.d).catch(fail);
+};
+
+/* ---------- reazioni ai cambiamenti ---------- */
+const react = old => {
+  const p = R.pub, o = old?.pub;
+  if (R.buzz && !old?.buzz) { if (R.buzz.u !== me || !pending) fx.buzz(); navigator.vibrate?.(80) }
+  if (o && o.k !== p.k && p.g !== 'lobby' && o.g === p.g) {
+    const d = p.score.a + p.score.b - o.score.a - o.score.b;
+    if (p.ph === 'end' && p.last?.r === 'time') fx.end(); else if (d > 0) fx.ok(); else if (d < 0 || (old.buzz && !R.buzz && p.ph !== 'run')) fx.no();
+  }
+  if (role() === 's') { stopWord ??= onValue(ref(db, 'words/' + code), s => { word = s.val(); render() }, () => { stopWord = null }) }
+  else if (stopWord) { stopWord(); stopWord = word = null }
+  if (p.g !== 'lobby') lockScreen();
+};
+let lock = null;
+const lockScreen = async () => { try { if (!lock || lock.released) { lock = 1; lock = await navigator.wakeLock.request('screen') } } catch { lock = null } };
+document.addEventListener('visibilitychange', () => { if (!document.hidden && R && R.pub.g !== 'lobby') lockScreen() });
+
+const buzz = async () => {
+  if (pending || R?.buzz || !R?.pub.open || $('buzzer').disabled) return;
+  pending = true; render();
+  try { await set(at('buzz'), { u: me, t: serverTimestamp(), k: R.pub.k }); fx.buzz() } catch {}   // rifiutata: qualcuno è arrivato prima
+  pending = false; render();
+};
+$('buzzer').addEventListener('pointerdown', e => { if (e.button === 0) buzz() });
+$('buzzer').addEventListener('click', buzz);
+
+let sec = -1, closing = false;
+setInterval(() => {
+  if (R?.pub.g !== 'intesa') return;
+  const l = left(), s = Math.ceil(l / 1000), run = R.pub.ph === 'run' && !R.buzz;
+  $('clock').textContent = s; $('clock').className = 'big' + (R.buzz ? ' ice' : s <= 10 ? ' low' : '');
+  if (s !== sec) { if (run && s <= 10 && s > 0) fx.tick(); sec = s }
+  // mezzo secondo di margine per una prenotazione partita in tempo e ancora in viaggio
+  if (isHost() && H && run && now() > R.pub.end + 500 && !closing) { closing = true; intesa.end().finally(() => closing = false) }
+}, 100);
+
+/* ---------- disegno ---------- */
+const btn = (a, t, c = '', dis = false) => `<button data-a="${a}" class="${c}"${dis ? ' disabled' : ''}>${t}</button>`;
+const nameOf = id => R.players?.[id]?.n || 'Qualcuno';
+const tiles = m => `<div class="tiles">${[...m].map(c => c === '_' ? '<i class="h"></i>' : isLetter(c) ? `<i>${esc(c)}</i>` : `<i class="sp">${esc(c)}</i>`).join('')}</div>`;
+const br = t => esc(t).replace(/\n/g, '<br>');
+
+function render() {
+  const g = R?.pub?.g, screen = !R ? 'home' : g !== 'lobby' ? 'game' : isHost() ? view : 'lobby';
+  for (const i of ['home', 'lobby', 'editStory', 'editWords', 'setup', 'game']) $(i).hidden = i !== screen;
+  document.body.classList.toggle('ishost', isHost());
+  document.body.classList.toggle('solo', screen === 'game' && role() === 'i' && R.pub.ph !== 'end');
+  if (screen === 'lobby') drawLobby();
+  if (screen === 'setup') drawSetup();
+  if (screen === 'game') { drawScore(); g === 'story' ? drawStory() : drawIntesa() }
+}
+
+let qrFor = '';
+const drawQR = async () => {
+  if (qrFor === code || !isHost()) return; qrFor = code;
+  try {
+    const q = (await import('https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/+esm')).default(0, 'M'); q.addData(link()); q.make();
+    const n = q.getModuleCount(), c = $('qr'), x = c.getContext('2d'); c.width = c.height = n; x.fillStyle = '#fff'; x.fillRect(0, 0, n, n); x.fillStyle = '#1d1442';
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (q.isDark(i, j)) x.fillRect(j, i, 1, 1);
+    c.hidden = false;
+  } catch { qrFor = '' }
+};
+const link = () => location.origin + location.pathname + location.search + '#' + code;
+
+const drawLobby = () => {
+  $('lCode').textContent = code; $('qr').hidden = !isHost() || qrFor !== code; drawQR();
+  const ps = players(), sc = score(), h = isHost();
+  $('lMsg').textContent = h ? (ps.length ? `${ps.length === 1 ? 'Una persona' : ps.length + ' persone'} in sala.` : 'Condividi il codice: chi entra compare qui.') : `Ciao ${nameOf(me)}! Aspettiamo che il presentatore dia il via.`;
+  $('teams').innerHTML = ['a', 'b'].map(t => `<div class="team ${t}"><h2>${esc(R.teams[t])}</h2><div class="pt">${esc(sc[t])}</div><ul>${ps.filter(p => p.t === t).map(p =>
+    `<li class="${p.on === false ? 'off' : ''}"><span>${esc(p.n)}${p.id === me ? ' (tu)' : ''}</span>${h ? `<button data-mv="${esc(p.id)}" aria-label="Sposta ${esc(p.n)} nell'altra squadra">${t === 'a' ? '→' : '←'}</button><button data-rm="${esc(p.id)}" aria-label="Togli ${esc(p.n)}">✕</button>` : ''}</li>`).join('') || '<li>Ancora nessuno</li>'}</ul></div>`).join('');
+  if (h) {
+    const s = parseStory($('tStory').value).items.length, w = parseWords($('tWords').value).good.length;
+    $('sInfo').textContent = s ? `${s} parole da indovinare. Chi si prenota per primo risponde.` : 'Non ci sono ancora parole da indovinare.';
+    $('wInfo').textContent = `${w} parole pronte. Due danno gli indizi, uno indovina.`;
+    $('startStory').disabled = !s || !ps.length; $('prepTurn').disabled = !w || !ps.length;
+  }
+  $('leave').textContent = h ? 'Chiudi la sala' : 'Esci'; delete $('leave').dataset.sure;
+};
+
+const drawScore = () => {
+  const sc = score(), h = isHost();
+  $('score').innerHTML = ['a', 'b'].map(t => `<div class="${t}"><span class="nm">${esc(R.teams[t])}</span><span class="pt">${esc(sc[t])}</span>${h ? `<button data-t="${t}" data-d="-1" aria-label="Togli un punto">−</button><button data-t="${t}" data-d="1" aria-label="Aggiungi un punto">+</button>` : ''}</div>`).join('');
+};
+const verdict = () => { const s = score(); return s.a === s.b ? 'Parità!' : `In testa: ${R.teams[s.a > s.b ? 'a' : 'b']}!` };
+const whoBox = () => { const p = R.players?.[R.buzz.u]; return `<div class="who ${p?.t === 'b' ? 'b' : 'a'}">${esc(nameOf(R.buzz.u))} ha prenotato</div>` };
+const setBuzzer = (show, can) => {
+  const b = $('buzzer'), mine = R.buzz?.u === me && !pending;
+  b.hidden = !show; b.disabled = !can || pending || !!R.buzz; b.classList.toggle('mine', mine);
+  b.textContent = mine ? 'Rispondi!' : 'Prenota';
+};
+const noHost = () => `<p>Questa partita è stata avviata da un'altra scheda o i dati del browser sono stati cancellati.</p>${btn('lobby', 'Torna alla sala', 'go')}`;
+
+let seen = '';
+const drawStory = () => {
+  const p = R.pub, h = isHost(), done = !p.cur; $('clock').hidden = true;
+  const by = x => x === 'a' || x === 'b' ? x : '';
+  const txt = (p.s || []).map(x => `${br(x.t)}<mark class="${by(x.by)}">${esc(x.w)}</mark>`).join('');
+  let html = `<div class="story">${txt}`;
+  if (done) html += br(p.tail) + '</div>';
+  else if (h && H) html += `${br(p.cur.t)}<mark id="cur">${esc(H.items[H.i]?.w)}</mark><span class="next">${H.items.slice(H.i + 1).map(x => `${br(x.t)}<b>${esc(x.w)}</b>`).join('')}${br(H.tail)}</span></div>${tiles(p.cur.m)}`;
+  else html += `${br(p.cur.t)}<span id="cur">…</span>${tiles(p.cur.m)}</div>`;
+  $('stage').innerHTML = html;
+  $('status').textContent = done ? `Finita! ${verdict()}` : R.buzz && !pending ? (R.buzz.u === me ? 'Hai prenotato tu: di\' la parola!' : `Risponde ${nameOf(R.buzz.u)}`) : h ? 'Leggi fino alla parola evidenziata.' : `Parola ${(p.s || []).length + 1} di ${p.n}`;
+  setBuzzer(!h && !done && !!R.players?.[me], p.open);
+  const key = p.k + (p.cur?.m || 'fine'); if (key !== seen) { seen = key; ($('cur') || $('stage')).scrollIntoView({ block: done ? 'start' : 'center' }) }
+  if (h) $('ctrl').innerHTML = done ? `<div class="row">${H ? btn('sUndo', 'Annulla') : ''}${btn('lobby', 'Torna alla sala', 'go')}</div>` : !H ? noHost() : R.buzz
+    ? `${whoBox()}<div class="row main">${btn('sNo', 'Sbagliata: +1 lettera', 'no')}${btn('sOk', 'Giusta', 'ok')}</div><div class="row">${btn('sReopen', 'Annulla la prenotazione')}</div>`
+    : `<div class="row">${btn('sLetter', 'Dai una lettera', 'go')}${btn('sUndo', 'Annulla', '', !H.hist.length)}${btn('lobby', 'Termina')}</div>`;
+};
+
+const RES = { ok: 'giusta!', no: 'sbagliata', foul: 'infrazione', pass: 'passata', time: 'tempo scaduto' };
+const drawIntesa = () => {
+  const p = R.pub, h = isHost(), r = role(), end = p.ph === 'end', who = x => Object.keys(p.roles || {}).filter(i => p.roles[i] === x).map(nameOf).join(' e ');
+  $('clock').hidden = end;
+  const last = p.last?.w ? `${p.last.w}: ${RES[p.last.r] || ''}` : '';
+  $('status').textContent = end ? 'Tempo scaduto!' : R.buzz && !pending ? `Tempo fermo: risponde ${nameOf(R.buzz.u)}` : p.ph === 'ready' ? 'Pronti a partire' : p.ph === 'stop' ? 'Tempo fermo' : `Gioca la squadra ${R.teams[p.team]}`;
+  const card = c => `<div class="word"><div class="big">${esc(c.w)}</div><p class="lead">Parole proibite</p><ul>${(c.f || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
+  const idle = t => `<div class="word"><p class="lead">${esc(t)}</p>${last ? `<p>${esc(last)}</p>` : ''}</div>`;
+  $('stage').innerHTML = end ? `<div class="word"><div class="big">${p.pts} ${Math.abs(p.pts) === 1 ? 'punto' : 'punti'}</div><p class="lead">${esc(R.teams[p.team])}</p>${last ? `<p>${esc(last)}</p>` : ''}<p>${esc(verdict())}</p></div>`
+    : h ? (H?.card ? (last && !p.fresh ? `<p style="text-align:center">${esc(last)}</p>` : '') + (p.fresh ? idle(p.ph === 'ready' ? 'La prima parola compare quando avvii il tempo.' : 'La prossima parola compare quando riavvii il tempo.') : card(H.card)) : '')
+    : r === 's' ? (word ? card(word) : idle('La parola compare appena parte il tempo.'))
+    : `<div class="word"><p class="lead">Intenditore: ${esc(who('i'))}</p><p class="lead">Scambisti: ${esc(who('s'))}</p>${last ? `<p>${esc(last)}</p>` : ''}</div>`;
+  setBuzzer(r === 'i' && !end, p.ph === 'run');
+  if (h) $('ctrl').innerHTML = end ? `<div class="row">${btn('lobby', 'Torna alla sala')}${btn('next', 'Turno dell\'altra squadra', 'go')}</div>` : !H?.card ? noHost()
+    : p.ph !== 'run' ? `<div class="row main">${btn('iGo', p.ph === 'ready' ? 'Avvia il tempo' : p.fresh ? 'Riavvia con la prossima parola' : 'Riavvia il tempo', 'go')}</div><div class="row">${btn('lobby', 'Termina il turno')}</div>`
+    : R.buzz ? `${whoBox()}<div class="row main">${btn('iNo', 'Sbagliata', 'no')}${btn('iOk', 'Giusta', 'ok')}</div><div class="row">${btn('iGo', 'Riparti con la stessa parola')}</div>`
+    : `<div class="row">${btn('iPass', `Passo (${3 - p.pass})`, '', p.pass >= 3)}${btn('iFoul', 'Detta una proibita', 'no')}${btn('iPause', 'Ferma il tempo', 'go')}</div>`;
+};
+
+/* preparazione del turno */
+let S = { team: 'a', roles: {} };
+const openSetup = t => {
+  const ids = players().filter(p => p.t === t && p.on !== false).map(p => p.id), lastI = ls.get('lastI', {})[t];
+  const k = (ids.indexOf(lastI) + 1) % (ids.length || 1), o = [...ids.slice(k), ...ids.slice(0, k)];   // l'Intenditore ruota a ogni turno
+  S = { team: t, roles: Object.fromEntries(o.map((id, i) => [id, i === 0 ? 'i' : i < 3 ? 's' : '-'])) };
+  view = 'setup'; $('rMsg').hidden = true; render();
+};
+const drawSetup = () => {
+  $('pickTeam').innerHTML = ['a', 'b'].map(t => `<button class="${t}" data-t="${t}" aria-pressed="${S.team === t}">${esc(R.teams[t])}</button>`).join('');
+  const ps = players().filter(p => p.t === S.team);
+  $('roles').innerHTML = ps.map(p => { const v = S.roles[p.id] || '-'; return `<label>${esc(p.n)}<select data-p="${esc(p.id)}">${[['i', 'Intenditore'], ['s', 'Scambista'], ['-', 'Non gioca']].map(([k, n]) => `<option value="${k}"${k === v ? ' selected' : ''}>${n}</option>`).join('')}</select></label>` }).join('') || '<p>In questa squadra non c\'è ancora nessuno.</p>';
+};
+$('pickTeam').onclick = e => { const t = e.target.closest('[data-t]')?.dataset.t; if (t) openSetup(t) };
+$('roles').onchange = e => {
+  const id = e.target.dataset.p, v = e.target.value, prev = S.roles[id] || '-';
+  if (v === 'i') for (const k in S.roles) if (S.roles[k] === 'i') S.roles[k] = prev;
+  S.roles[id] = v; drawSetup();
+};
+$('startTurn').onclick = () => {
+  const ok = Object.fromEntries(Object.entries(S.roles).filter(([id, v]) => v !== '-' && R.players?.[id]?.t === S.team)), n = x => Object.values(ok).filter(v => v === x).length;
+  const m = n('i') !== 1 ? 'Scegli un Intenditore.' : n('s') < 1 ? 'Serve almeno uno Scambista (meglio due).' : n('s') > 2 ? 'Gli Scambisti sono al massimo due.' : '';
+  $('rMsg').textContent = m; $('rMsg').hidden = !m; if (m) return;
+  ls.set('lastI', { ...ls.get('lastI', {}), [S.team]: Object.keys(ok).find(k => ok[k] === 'i') });
+  ls.set('cfg', { secs: $('secs').value, pen: $('pen').value });
+  intesa.start(S.team, ok, +$('secs').value * 1000, +$('pen').value);
+};
+$('prepTurn').onclick = () => openSetup('a');
+$('startStory').onclick = story.start;
+
+/* sala */
+$('teams').onclick = e => {
+  const b = e.target.closest('button'); if (!b || !isHost()) return;
+  if (b.dataset.mv) { const p = R.players[b.dataset.mv]; if (p) set(at(`players/${b.dataset.mv}/t`), other(p.t)).catch(fail) }
+  if (b.dataset.rm) remove(at('players/' + b.dataset.rm)).catch(fail);
+};
+$('swap').onclick = () => { const p = R.players?.[me]; if (p) set(at(`players/${me}/t`), other(p.t)).catch(() => {}) };
+$('reroll').onclick = () => set(at('teams'), twoTeams()).catch(fail);
+$('zero').onclick = () => set(at('pub/score'), { a: 0, b: 0 }).catch(fail);
+$('share').onclick = async () => {
+  let t = 'Link copiato'; try { await navigator.clipboard.writeText(link()) } catch { t = 'Usa il codice ' + code }
+  $('share').textContent = t; setTimeout(() => $('share').textContent = 'Copia il link', 2000);
+};
+$('leave').onclick = async () => {
+  const b = $('leave');
+  if (isHost()) {
+    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Tocca ancora per chiudere'; return }
+    const c = code; close(); ls.set('last', null);
+    try { await remove(ref(db, 'words/' + c)); await remove(ref(db, 'rooms/' + c)) } catch (e) { console.error(e) }
+  } else {
+    const c = code; close(); ls.set('last', null);
+    try { await onDisconnect(ref(db, `rooms/${c}/players/${me}/on`)).cancel(); await remove(ref(db, `rooms/${c}/players/${me}`)) } catch (e) { console.error(e) }
+  }
+};
+document.addEventListener('click', e => { const g = e.target.closest('[data-go]')?.dataset.go; if (g) { view = g; render(); scrollTo(0, 0) } });
+
+/* testi del presentatore: si salvano da soli in questo browser */
+const checkStory = () => {
+  const { items, tail } = parseStory($('tStory').value), w = items.map(x => x.w), caps = [...items.map(x => x.t), tail].join(' ').match(/(?<!\p{L})\p{Lu}{4,}(?!\p{L})/gu);
+  $('sWords').textContent = (w.length ? `Da scoprire (${w.length}): ${w.join(', ')}.` : 'Nessuna parola tra asterischi.') + (caps ? ` In maiuscolo ma senza asterischi, quindi visibili: ${[...new Set(caps)].join(', ')}.` : '');
+  ls.set('story', $('tStory').value);
+};
+$('sLoad').onclick = () => $('sFile').click();
+$('sFile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  const b = await f.arrayBuffer(); let t;
+  try { t = new TextDecoder('utf-8', { fatal: true }).decode(b) } catch { t = new TextDecoder('windows-1252').decode(b) }   // file salvati dal vecchio Blocco note
+  $('tStory').value = t.replace(/\r\n?/g, '\n').trim(); checkStory();
+};
+const checkWords = () => { const { good, bad } = parseWords($('tWords').value); $('wCheck').textContent = `${good.length} parole pronte.` + (bad.length ? ` Mancano le proibite alla riga ${bad.join(', ')}.` : ''); ls.set('words', $('tWords').value) };
+$('tStory').value = ls.get('story', STORY); $('tWords').value = ls.get('words', WORDS); checkStory(); checkWords();
+$('tStory').oninput = checkStory; $('tWords').oninput = checkWords;
+$('sReset').onclick = () => { $('tStory').value = STORY; checkStory() };
+$('wReset').onclick = () => { $('tWords').value = WORDS; checkWords() };
+$('wrap').onclick = () => {
+  const t = $('tStory'); let { selectionStart: a, selectionEnd: b, value: v } = t;
+  if (a === b) { while (a > 0 && isLetter(v[a - 1])) a--; while (b < v.length && isLetter(v[b])) b++ }   // solo il cursore: prende la parola
+  while (a < b && /\s/.test(v[a])) a++; while (b > a && /\s/.test(v[b - 1])) b--;
+  if (a === b || /[*\n]/.test(v.slice(a, b)) || (v[a - 1] === '*' && v[b] === '*')) return t.focus();
+  t.setRangeText(`*${v.slice(a, b).toUpperCase()}*`, a, b, 'end'); t.focus(); checkStory();
+};
+const cfg = ls.get('cfg', {}); if (cfg.secs) $('secs').value = cfg.secs; if (cfg.pen) $('pen').value = cfg.pen;
+
+/* ---------- avvio ---------- */
+const busy = async (b, f) => { b.disabled = true; try { await f() } catch (e) { console.error(e); if (!R) code = null; flash('Non riesco a collegarmi. Controlla la connessione e riprova.') } b.disabled = false };
+const login = async () => { me ??= (await signInAnonymously(auth)).user.uid };
+$('fJoin').onsubmit = e => { e.preventDefault(); const c = $('code').value.trim().toUpperCase(), n = $('name').value.trim(); if (!n) return $('name').focus(); busy(e.submitter || $('fJoin').querySelector('button'), async () => { await login(); await join(c, n) }) };
+$('create').onclick = () => busy($('create'), async () => { await login(); await create() });
+$('name').value = ls.get('name', '');
+onValue(ref(db, '.info/serverTimeOffset'), s => offset = s.val() || 0);
+let netT = 0; onValue(ref(db, '.info/connected'), s => { clearTimeout(netT); if (s.val()) $('net').hidden = true; else netT = setTimeout(() => $('net').hidden = !R, 2500) });
+const fromHash = async () => {
+  const h = location.hash.slice(1).toUpperCase(), c = /^[A-Z]{4}$/.test(h) ? h : ls.get('last');
+  if (!c || c === code) return; if (R) return location.reload();
+  $('code').value = c;
+  try {   // chi era già in sala rientra da solo dopo un ricaricamento
+    await login(); const v = (await get(ref(db, 'rooms/' + c))).val();
+    if (!v) { if (h) flash(`La sala ${c} non esiste più.`); $('code').value = ''; ls.set('last', null); return }
+    if (R || !h) return;
+    if (v.host === me) listen(c); else if (v.players?.[me]) await join(c, v.players[me].n);
+  } catch (e) { console.error(e) }
+};
+addEventListener('hashchange', fromHash);
+render(); fromHash();

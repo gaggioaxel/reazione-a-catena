@@ -1,0 +1,34 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "rooms": {
+      "$code": {
+        ".read": "auth != null",
+        ".write": "auth != null && ((newData.child('host').val() === auth.uid && (!data.exists() || data.child('host').val() === auth.uid || data.child('at').val() < now - 86400000)) || (!newData.exists() && data.child('host').val() === auth.uid))",
+        ".validate": "$code.matches(/^[A-Z]{4}$/) && newData.hasChildren(['host', 'at', 'teams', 'pub'])",
+        "at": { ".validate": "newData.isNumber() && newData.val() <= now" },
+        "players": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid && data.parent().parent().child('host').exists()",
+            ".validate": "newData.hasChildren(['n', 't'])",
+            "n": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 20" },
+            "t": { ".validate": "(newData.val() === 'a' || newData.val() === 'b') && (!data.exists() || data.val() === newData.val() || root.child('rooms/' + $code + '/pub/g').val() === 'lobby' || root.child('rooms/' + $code + '/host').val() === auth.uid)" },
+            "on": { ".validate": "newData.isBoolean()" },
+            "$other": { ".validate": false }
+          }
+        },
+        "buzz": {
+          ".write": "auth != null && !data.exists() && newData.exists() && data.parent().child('players/' + auth.uid).exists() && data.parent().child('pub/open').val() === true && newData.child('k').val() === data.parent().child('pub/k').val() && (data.parent().child('pub/g').val() === 'story' || (data.parent().child('pub/roles/' + auth.uid).val() === 'i' && now <= data.parent().child('pub/end').val()))",
+          ".validate": "newData.child('u').val() === auth.uid && newData.child('t').val() === now"
+        }
+      }
+    },
+    "words": {
+      "$code": {
+        ".read": "auth != null && (root.child('rooms/' + $code + '/host').val() === auth.uid || root.child('rooms/' + $code + '/pub/roles/' + auth.uid).val() === 's')",
+        ".write": "auth != null && root.child('rooms/' + $code + '/host').val() === auth.uid"
+      }
+    }
+  }
+}
