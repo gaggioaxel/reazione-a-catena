@@ -17,6 +17,23 @@ Nelle Parole mancanti il presentatore decide quanti giocatori per squadra, poi o
 
 Le squadre prendono a caso una coppia di rivali; il presentatore può scrivere altri nomi o cambiare l'elenco delle coppie.
 
+## Cambiare i valori di partenza
+
+Stanno tutti in [`default.json`](default.json): si modifica da GitHub con la matita e il sito si aggiorna in un paio di minuti.
+
+| Voce | Cosa fa |
+|---|---|
+| `paroleMancanti.testo` | Il testo, con le parole da scoprire tra asterischi: `*SVEGLIA*`. A capo: `\n`, oppure un elenco di righe `["riga 1", "riga 2"]` |
+| `paroleMancanti.secondiPerLettera` | Ogni quanti secondi esce una lettera |
+| `paroleMancanti.erroriPerLettera` | Dopo quanti errori di fila esce una lettera |
+| `intesaVincente.secondi` | Durata del turno |
+| `intesaVincente.puntiPersiSeSbaglia` | Punti persi per errore o parola proibita (0 = nessuno) |
+| `intesaVincente.passi` | Quanti «passo» per turno |
+| `intesaVincente.parole` | Le parole con le relative proibite |
+| `squadreRivali` | Le coppie di nomi da estrarre a caso |
+
+I testi cambiati dal gioco restano nel browser di chi li ha cambiati e valgono al posto di quelli del file, finché non si tocca «Rimetti».
+
 ## Com'è fatto
 
 Pagina statica senza build (GitHub Pages) più Firebase Realtime Database con accesso anonimo. Le regole in `database.rules.json` fanno sì che vinca una sola prenotazione, che la parola segreta la leggano solo presentatore e Scambisti e che i punti li cambi solo il presentatore. I valori in `config.js` sono pubblici per natura.

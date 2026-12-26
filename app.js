@@ -1,9 +1,21 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
 import { initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, inMemoryPersistence, signInAnonymously, connectAuthEmulator } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import { getDatabase, connectDatabaseEmulator, ref, get, set, update, remove, onValue, onDisconnect, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-database.js';
-import { firebaseConfig } from './config.js?v=6';
-import { TEAMS, STORY, WORDS } from './data.js?v=6';
-import { page, DIRS } from './page.js?v=6';
+import { firebaseConfig } from './config.js?v=7';
+import { page, DIRS } from './page.js?v=7';
+
+// Valori di partenza: stanno tutti in default.json. Se manca qualcosa il gioco va avanti con quello che c'è.
+let D = {}, badDefaults = '';
+try { D = await (await fetch(new URL('default.json', import.meta.url), { cache: 'no-cache' })).json() }
+catch (e) { console.warn(e); badDefaults = 'Il file default.json non si legge: controlla virgole e virgolette. Puoi comunque scrivere i testi a mano.' }
+const num = (v, min, max, d) => Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : d;
+const rows = (v, f) => (Array.isArray(v) ? v : []).map(f).filter(Boolean).join('\n');
+const PM = D.paroleMancanti || {}, IV = D.intesaVincente || {};
+const STORY = Array.isArray(PM.testo) ? PM.testo.join('\n') : String(PM.testo ?? '');
+const WORDS = rows(IV.parole, x => x?.parola && Array.isArray(x.proibite) && `${x.parola}: ${x.proibite.join(', ')}`);
+const TEAMS = rows(D.squadreRivali, x => Array.isArray(x) && x.length === 2 && x.join(' | ')) || 'Rossi | Blu';
+const LETTER = num(PM.secondiPerLettera, 1, 60, 3) * 1000, ERRORS = Math.round(num(PM.erroriPerLettera, 1, 10, 3));
+const SECS = Math.round(num(IV.secondi, 10, 600, 60)), PEN = Math.round(num(IV.puntiPersiSeSbaglia, 0, 10, 1)), PASSES = Math.round(num(IV.passi, 0, 20, 3));
 
 const GAME = document.body.dataset.game;   // ogni sottopagina è un gioco, con le sue sale
 document.body.insertAdjacentHTML('afterbegin', page(GAME));
@@ -157,8 +169,7 @@ const push = (pub, w) => {
 };
 const toLobby = () => { H = null; view = 'lobby'; push({ g: 'lobby', score: score() }, null) };
 
-/* le parole mancanti: una lettera ogni 3 secondi dall'ultima, oppure dopo 3 errori di fila */
-const LETTER = 3000, ERRORS = 3;
+/* le parole mancanti: una lettera ogni LETTER ms dall'ultima, oppure dopo ERRORS errori di fila */
 const letterLeft = () => { const p = R.pub; return p.next ? Math.max(0, Math.min(LETTER, p.next - (R.buzz ? R.buzz.t : now()))) : p.lf ?? LETTER };
 const storyPub = (sc, run = false, ms = LETTER) => {
   const done = H.i >= H.items.length;
@@ -402,7 +413,7 @@ const drawIntesa = () => {
   if (h) $('ctrl').innerHTML = end ? `<div class="row">${btn('lobby', 'Torna alla sala')}${btn('next', 'Turno dell\'altra squadra', 'go')}</div>` : !H?.card ? noHost()
     : p.ph !== 'run' ? `<div class="row main">${btn('iGo', p.ph === 'ready' ? 'Avvia il tempo' : p.fresh ? 'Riavvia con la prossima parola' : 'Riavvia il tempo', 'go')}</div><div class="row">${btn('lobby', 'Termina il turno')}</div>`
     : R.buzz ? `${whoBox()}<div class="row main">${btn('iNo', 'Sbagliata', 'no')}${btn('iOk', 'Giusta', 'ok')}</div><div class="row">${btn('iGo', 'Riparti con la stessa parola')}</div>`
-    : `<div class="row">${btn('iPass', `Passo (${3 - p.pass})`, '', p.pass >= 3)}${btn('iFoul', 'Detta una proibita', 'no')}${btn('iPause', 'Ferma il tempo', 'go')}</div>`;
+    : `<div class="row">${btn('iPass', `Passo (${Math.max(0, PASSES - p.pass)})`, '', p.pass >= PASSES)}${btn('iFoul', 'Detta una proibita', 'no')}${btn('iPause', 'Ferma il tempo', 'go')}</div>`;
 };
 
 /* preparazione del turno */
@@ -422,7 +433,7 @@ $('rotate').onclick = () => {
 };
 $('startTurn').onclick = () => {
   const ok = Object.fromEntries(seatList().map(([k]) => [seated(k), k[0]]).filter(x => x[0]));
-  ls.set('cfg', { secs: $('secs').value, pen: $('pen').value });
+  ls.set('cfg2', { ...(+$('secs').value !== SECS && { secs: $('secs').value }), ...(+$('pen').value !== PEN && { pen: $('pen').value }) });
   intesa.start(S.team, ok, +$('secs').value * 1000, +$('pen').value);
 };
 if (GAME === 'story') $('startStory').onclick = story.start; else $('prepTurn').onclick = () => openSetup('a');
@@ -466,11 +477,15 @@ $('leave').onclick = async () => {
 };
 document.addEventListener('click', e => { const g = e.target.closest('[data-go]')?.dataset.go; if (g) { view = g; render(); scrollTo(0, 0) } });
 
-/* testi del presentatore: si salvano da soli in questo browser */
+/* testi del presentatore: si salvano in questo browser solo se diversi da default.json, così le modifiche al file arrivano a tutti */
+const hash = t => { let x = 5381; for (const c of t) x = (x * 33 ^ c.codePointAt(0)) >>> 0; return x };
+const OLD = [3749182220,3068835847,2254192968];   // testi di partenza che le prime versioni salvavano sempre
+const keep = (k, v, def) => ls.set(k, v === def ? null : v);
+const saved = (k, def) => { const v = ls.get(k); return typeof v === 'string' && !OLD.includes(hash(v)) ? v : def };
 const checkStory = () => {
   const { items, tail } = parseStory($('tStory').value), w = items.map(x => x.w), caps = [...items.map(x => x.t), tail].join(' ').match(/(?<!\p{L})\p{Lu}{4,}(?!\p{L})/gu);
   $('sWords').textContent = (w.length ? `Da scoprire (${w.length}): ${w.join(', ')}.` : 'Nessuna parola tra asterischi.') + (caps ? ` In maiuscolo ma senza asterischi, quindi visibili: ${[...new Set(caps)].join(', ')}.` : '');
-  ls.set('story', $('tStory').value);
+  keep('story', $('tStory').value, STORY);
 };
 $('sLoad').onclick = () => $('sFile').click();
 $('sFile').onchange = async e => {
@@ -479,11 +494,11 @@ $('sFile').onchange = async e => {
   try { t = new TextDecoder('utf-8', { fatal: true }).decode(b) } catch { t = new TextDecoder('windows-1252').decode(b) }   // file salvati dal vecchio Blocco note
   $('tStory').value = t.replace(/\r\n?/g, '\n').trim(); checkStory();
 };
-const checkWords = () => { const { good, bad } = parseWords($('tWords').value); $('wCheck').textContent = `${good.length} parole pronte.` + (bad.length ? ` Mancano le proibite alla riga ${bad.join(', ')}.` : ''); ls.set('words', $('tWords').value) };
-const checkPairs = () => { const n = parsePairs($('tTeams').value).length; $('pCheck').textContent = `${n} coppie. Una per riga, con | in mezzo: Pandoro | Panettone.`; ls.set('teams', $('tTeams').value) };
-$('tTeams').value = ls.get('teams', TEAMS); checkPairs(); $('tTeams').oninput = checkPairs;
+const checkWords = () => { const { good, bad } = parseWords($('tWords').value); $('wCheck').textContent = `${good.length} parole pronte.` + (bad.length ? ` Mancano le proibite alla riga ${bad.join(', ')}.` : ''); keep('words', $('tWords').value, WORDS) };
+const checkPairs = () => { const n = parsePairs($('tTeams').value).length; $('pCheck').textContent = `${n} coppie. Una per riga, con | in mezzo: Pandoro | Panettone.`; keep('teams', $('tTeams').value, TEAMS) };
+$('tTeams').value = saved('teams', TEAMS); checkPairs(); $('tTeams').oninput = checkPairs;
 $('pReset').onclick = () => { $('tTeams').value = TEAMS; checkPairs() };
-$('tStory').value = ls.get('story', STORY); $('tWords').value = ls.get('words', WORDS); checkStory(); checkWords();
+$('tStory').value = saved('story', STORY); $('tWords').value = saved('words', WORDS); checkStory(); checkWords();
 $('tStory').oninput = checkStory; $('tWords').oninput = checkWords;
 $('sReset').onclick = () => { $('tStory').value = STORY; checkStory() };
 $('wReset').onclick = () => { $('tWords').value = WORDS; checkWords() };
@@ -494,7 +509,9 @@ $('wrap').onclick = () => {
   if (a === b || /[*\n]/.test(v.slice(a, b)) || (v[a - 1] === '*' && v[b] === '*')) return t.focus();
   t.setRangeText(`*${v.slice(a, b).toUpperCase()}*`, a, b, 'end'); t.focus(); checkStory();
 };
-const cfg = ls.get('cfg', {}); if (cfg.secs) $('secs').value = cfg.secs; if (cfg.pen) $('pen').value = cfg.pen;
+const pick = (id, v, label) => { if (![...$(id).options].some(o => o.value === String(v))) $(id).add(new Option(label, v), 0); $(id).value = v };
+const cfg = ls.get('cfg2', {}); pick('secs', SECS, SECS + ' secondi'); pick('pen', PEN, `Perde ${PEN} punti`);
+if (cfg.secs) $('secs').value = cfg.secs; if (cfg.pen) $('pen').value = cfg.pen;
 
 /* ---------- avvio ---------- */
 const busy = async (b, f) => { b.disabled = true; try { await f() } catch (e) { console.error(e); if (!R) code = null; flash('Non riesco a collegarmi. Controlla la connessione e riprova.') } b.disabled = false };
@@ -515,4 +532,4 @@ const fromHash = async () => {
   } catch (e) { console.error(e) }
 };
 addEventListener('hashchange', fromHash);
-render(); fromHash();
+render(); if (badDefaults) flash(badDefaults); fromHash();
